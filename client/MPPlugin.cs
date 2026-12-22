@@ -8080,5 +8080,76 @@ internal static class NoPausePatch
 		float stored = (float)AccessTools.Field(typeof(StartMenu), "unpausedTimescale").GetValue(__instance);
 		Time.timeScale = ((stored > 0f) ? stored : 1f);
 		Physics.autoSyncTransforms = true;
+		MenuFollow.Begin(__instance);
+	}
+}
+
+// The game places its menu in the world once, when it opens. Without the pause the boat sails away
+// from it, so while online the menu keeps the same position relative to the player.
+internal static class MenuFollow
+{
+	private static StartMenu menu;
+
+	private static Transform anchor;
+
+	private static Vector3 localPos;
+
+	private static Quaternion localRot;
+
+	private static GameObject[] panels;
+
+	private static bool hooked;
+
+	public static void Begin(StartMenu startMenu)
+	{
+		Camera main = Camera.main;
+		if ((Object)(object)main == (Object)null)
+		{
+			return;
+		}
+		Transform transform = ((Component)main).transform;
+		Transform val = (((Object)(object)transform.parent != (Object)null) ? transform.parent : transform);
+		Transform transform2 = ((Component)startMenu).transform;
+		if (val.IsChildOf(transform2))
+		{
+			return;
+		}
+		menu = startMenu;
+		anchor = val;
+		localPos = val.InverseTransformPoint(transform2.position);
+		localRot = Quaternion.Inverse(val.rotation) * transform2.rotation;
+		panels = (GameObject[])(object)new GameObject[3]
+		{
+			(GameObject)AccessTools.Field(typeof(StartMenu), "settingsUI").GetValue(startMenu),
+			(GameObject)AccessTools.Field(typeof(StartMenu), "recoveryUI").GetValue(startMenu),
+			(GameObject)AccessTools.Field(typeof(StartMenu), "confirmQuitUI").GetValue(startMenu)
+		};
+		if (!hooked)
+		{
+			hooked = true;
+			// Just before drawing, after the boat and the camera have moved, so the menu does not shake
+			Camera.onPreCull = (Camera.CameraCallback)Delegate.Combine(Camera.onPreCull, new Camera.CameraCallback(Follow));
+		}
+	}
+
+	private static void Follow(Camera cam)
+	{
+		if ((Object)(object)menu == (Object)null || (Object)(object)cam != (Object)(object)Camera.main)
+		{
+			return;
+		}
+		bool open = false;
+		for (int i = 0; i < panels.Length; i++)
+		{
+			open |= (Object)(object)panels[i] != (Object)null && panels[i].activeInHierarchy;
+		}
+		if (!open || (Object)(object)anchor == (Object)null)
+		{
+			menu = null;
+			return;
+		}
+		Transform transform = ((Component)menu).transform;
+		transform.position = anchor.TransformPoint(localPos);
+		transform.rotation = anchor.rotation * localRot;
 	}
 }

@@ -3,6 +3,10 @@
 Multiplayer mod for Sailwind (BepInEx). Sail and meet other players; the rest of the game stays the same.
 **The mod is still in development and may be unstable or have bugs.**
 
+## Compatibility with other mods
+Sailwind "MMO" is **not yet compatible with other mods**. Using them together may cause bugs, desync or crashes.
+Before reporting a bug, remove other mods and check that it still happens.
+
 ## For players
 1. Install BepInEx 5 in your Sailwind folder and copy `SailwindMP.dll` to `BepInEx/plugins`.
 2. Start the game through Steam, load a save and press **F9** to open the multiplayer menu.
