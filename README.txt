@@ -1,4 +1,4 @@
-# Sailwind "MMO" 0.12.4
+# Sailwind "MMO"
 
 Multiplayer mod for Sailwind (BepInEx). Sail and meet other players; the rest of the game stays the same.
 **The mod is still in development and may be unstable or have bugs.**
@@ -14,12 +14,16 @@ Everyone must use the same mod version as the server. Servers check that you own
 Hosting from the game menu is disabled: only the dedicated server can verify every player's Steam ownership.
 
 ## For server owners
-See `Sailwind-MP-Server-Guide.md`.
+See [`docs/Sailwind-MP-Server-Guide.md`](docs/Sailwind-MP-Server-Guide.md).
 
 ## Reporting bugs
 Press **F11** right after the problem happens (saves `BepInEx/SailwindMP_dump.txt`, which includes the latest mod log lines).
 Post that file and `BepInEx/LogOutput.log` in the mod's post on the official Sailwind Discord server.
 Server logs are written to `logs/server-YYYY-MM-DD.log`.
 
+## Credits
+* **Scar Gomes** – Project creation, direction, testing, and maintenance.
+* **Claude Sonnet 5.5 (Anthropic)** – Made with AI assistance for C# code generation and implementation.
+
 ## License
-MIT - see `LICENSE`. Sailwind "MMO" is an unofficial fan-made mod, not affiliated with the Sailwind developer.
+MIT - see [`LICENSE`](LICENSE). Sailwind "MMO" is an unofficial fan-made mod, not affiliated with the Sailwind developer.
