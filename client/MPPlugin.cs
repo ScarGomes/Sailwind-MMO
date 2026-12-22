@@ -457,11 +457,13 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 
 	private string adminCmdInput = "/kick ";
 
-	private const string DefaultRegistryUrl = "http://172.93.111.168:7778/servers";
+	private const string DefaultRegistryUrl = "https://sailwindmmo.duckdns.org/servers";
 
 	private string publicRegistryUrl = DefaultRegistryUrl;
 
 	private bool loadingPublic;
+
+	private float nextPublicRefresh;
 
 	private string publicStatusMsg = "";
 
@@ -2600,7 +2602,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 	{
 		GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
 		GUILayout.Label("SAILWIND \"MMO\"", sTitle, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(34f) });
-		GUILayout.Label("v0.12.4", sSmall, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(34f) });
+		GUILayout.Label("v0.12.4", sSmall, (GUILayoutOption[])(object)new GUILayoutOption[2] { GUILayout.Height(34f), GUILayout.Width(64f) });
 		GUILayout.FlexibleSpace();
 		Dot((LocalSteamId64 != 0) ? cGood : cBad);
 		GUILayout.Label((LocalSteamId64 != 0) ? "Steam verified" : "Steam not detected", (LocalSteamId64 != 0) ? sChip : sChipBad, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(30f) });
@@ -2740,7 +2742,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			GUI.color = (serverEntry.Online ? cGood : cBad);
 			GUI.DrawTexture(new Rect(rect.x + 8f, rect.y + 11f, 12f, 12f), (Texture)(object)tDot);
 			GUI.color = color;
-			GUI.Label(new Rect(rect.x + 30f, rect.y, 245f, rect.height), serverEntry.Name + (serverEntry.IsPublic ? "  [public]" : ""), sBold);
+			GUI.Label(new Rect(rect.x + 30f, rect.y, 245f, rect.height), serverEntry.Name, sBold);
 			GUI.Label(new Rect(rect.x + 282f, rect.y, 190f, rect.height), serverEntry.Ip + ":" + serverEntry.Port, sLabel);
 			GUI.Label(new Rect(rect.x + 474f, rect.y, 80f, rect.height), (serverEntry.Players >= 0) ? (serverEntry.Players + "/" + serverEntry.MaxPlayers) : "-", sLabel);
 			SignalBars(new Rect(rect.x + 556f, rect.y + 7f, 24f, 20f), serverEntry.PingMs, serverEntry.Online);
@@ -3170,6 +3172,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		}
 		if (open)
 		{
+			nextPublicRefresh = 0f;
 			QueryVisibleServers();
 		}
 	}
@@ -3599,6 +3602,10 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			{
 			}
 		}
+		if (showMenu && activeTab == 0 && Time.unscaledTime >= nextPublicRefresh)
+		{
+			FetchPublicServersFromUrl(publicRegistryUrl);
+		}
 		if (showMenu && activeTab == 0 && Time.unscaledTime >= nextAutoRefresh)
 		{
 			nextAutoRefresh = Time.unscaledTime + 6f;
@@ -3775,6 +3782,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		if (!loadingPublic && !string.IsNullOrWhiteSpace(url))
 		{
 			loadingPublic = true;
+			nextPublicRefresh = Time.unscaledTime + 30f;
 			publicStatusMsg = "Fetching public servers...";
 			((MonoBehaviour)this).StartCoroutine(CorFetchPublicServers(url.Trim()));
 		}
@@ -3790,12 +3798,14 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			if (!string.IsNullOrEmpty(www.error))
 			{
 				publicStatusMsg = "Public list failed: " + www.error;
+				nextPublicRefresh = Time.unscaledTime + 8f;
 				yield break;
 			}
 			string text = www.text ?? "";
 			int num = 0;
+			ServerEntry selected = ((selectedServerIndex >= 0 && selectedServerIndex < serverList.Count) ? serverList[selectedServerIndex] : null);
+			List<ServerEntry> previous = serverList.FindAll((ServerEntry x) => x.IsPublic);
 			serverList.RemoveAll((ServerEntry x) => x.IsPublic);
-			selectedServerIndex = -1;
 			char[] separator = new char[2] { '\r', '\n' };
 			string[] array = text.Split(separator, StringSplitOptions.RemoveEmptyEntries);
 			for (int num2 = 0; num2 < array.Length; num2++)
@@ -3826,17 +3836,25 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 					}
 					if (!string.IsNullOrEmpty(text4))
 					{
-						serverList.Add(new ServerEntry
+						int port = ((result > 0) ? result : 7777);
+						// Keep the entry already on screen so ping and player count do not reset on each refresh
+						ServerEntry entry = previous.Find((ServerEntry x) => x.Ip == text4 && x.Port == port);
+						if (entry == null)
 						{
-							Name = name,
-							Ip = text4,
-							Port = ((result > 0) ? result : 7777),
-							IsPublic = true
-						});
+							entry = new ServerEntry
+							{
+								Name = name,
+								Ip = text4,
+								Port = port,
+								IsPublic = true
+							};
+						}
+						serverList.Add(entry);
 						num++;
 					}
 				}
 			}
+			selectedServerIndex = ((selected != null) ? serverList.IndexOf(selected) : (-1));
 			publicStatusMsg = ((num > 0) ? (num + " public server(s) loaded.") : "The public list is empty.");
 			QueryVisibleServers();
 		}
@@ -7875,7 +7893,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			stringBuilder.AppendLine("=== Sailwind \"MMO\" dump " + DateTime.Now.ToString("s") + " (v0.12.4, P" + 14 + ") ===");
 			stringBuilder.AppendLine("Host=" + IsHost + " Client=" + IsClient + " WorldAuthority=" + IsWorldAuthority + " Admin=" + IsAdmin);
 			stringBuilder.AppendLine("Steam: " + steamBackendMode + " id=" + LocalSteamId64);
-			stringBuilder.AppendLine("Server: " + ((IsClient && serverPeer != null) ? (serverPeer.EndPoint.ToString() + " rtt=" + serverPeer.Ping * 2 + "ms") : "none") + " Region=" + localPlayerArchipelago + " Ghosts=" + ghosts.Count);
+			stringBuilder.AppendLine("Server: " + ((IsClient && serverPeer != null) ? (serverPeer.EndPoint.ToString() + " rtt=" + serverPeer.Ping * 2 + "ms") : "none") + " Region=" + GetLocalPlayerArchipelago() + " Ghosts=" + ghosts.Count);
 			stringBuilder.AppendLine("--- Last Sailwind \"MMO\" log lines ---");
 			stringBuilder.AppendLine(MpLogRing.Dump());
 			stringBuilder.AppendLine("--- end log ---");

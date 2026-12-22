@@ -176,6 +176,20 @@ internal static class PublicList
 		{
 			iPAddress = iPAddress.MapToIPv4();
 		}
+		// Behind the HTTPS reverse proxy every request arrives from loopback; the proxy puts the real
+		// client address last in X-Forwarded-For. The header is ignored for direct (non-loopback) requests.
+		string forwarded = ctx.Request.Headers["X-Forwarded-For"];
+		if (IPAddress.IsLoopback(iPAddress) && !string.IsNullOrWhiteSpace(forwarded))
+		{
+			string[] hops = forwarded.Split(',');
+			if (!IPAddress.TryParse(hops[hops.Length - 1].Trim(), out IPAddress real))
+			{
+				ctx.Response.StatusCode = 400;
+				ctx.Response.Close();
+				return;
+			}
+			iPAddress = real.IsIPv4MappedToIPv6 ? real.MapToIPv4() : real;
+		}
 		string text2 = iPAddress.ToString();
 		long tickCount = Environment.TickCount64;
 		string s;

@@ -7,7 +7,7 @@ Not everything here has been tested on every system. If something fails, see "Co
 - Accepts players (UDP, port 7777 by default) and relays positions, boats, sails and chat.
 - Owns the **world clock**, **wind** and **storms** of every archipelago; clients follow the server.
 - Checks with Steam that every player owns Sailwind (auth ticket). This is mandatory and cannot be turned off.
-- Optionally keeps the **public server list** (TCP port 7778).
+- Optionally keeps the **public server list** (HTTPS, port 443).
 
 ## 2. Requirements
 - .NET 10 Runtime (the build in the release is framework-dependent, so it must be installed).
@@ -33,16 +33,16 @@ On the first run the server creates `server.txt`. Edit it and use `/reload` in t
 | Port | Protocol | Used for |
 |------|----------|----------|
 | 7777 | UDP | Game (required) |
-| 7778 | TCP | Public list (only if this server hosts the list) |
+| 80, 443 | TCP | HTTPS public list through a reverse proxy (only if this server hosts the list) |
 
-- **Linux VPS:** `sudo ufw allow 7777/udp` (and `sudo ufw allow 7778/tcp` if you host the list). Also check your hosting provider's firewall panel.
+- **Linux VPS:** `sudo ufw allow 7777/udp` (and `sudo ufw allow 80,443/tcp` if you host the list). Also check your hosting provider's firewall panel.
 - **Home PC:** forward UDP 7777 on your router to the PC's local IP and allow it in Windows Firewall. Friends connect to your public IP.
 - **Same network (LAN):** use the PC's local IP.
 
 ### Risks of exposing a port (read before opening it)
 Opening a port makes your machine reachable from the internet. Things to know:
 - **Your IP address becomes public.** Anyone who joins (or sees the public list) can see it. Players can find your approximate location from it, and a hostile one can try to attack it (DDoS). Home connections have no protection against that; a VPS or a host with DDoS protection is safer.
-- **Open only what is needed:** UDP 7777 (and TCP 7778 only if you host the list). Never forward other ports.
+- **Open only what is needed:** UDP 7777 (and TCP 80/443 only if you host the list). Never forward other ports.
 - **Software risk:** the server is early-stage software and may have bugs, including ones that could crash it or be abused. Do not run it with administrator/root rights, do not run it on a PC you use for sensitive things, and keep the .NET runtime and your OS updated.
 - **Home PC specifics:** a dynamic IP changes over time, and port forwarding exposes that PC's port to the whole internet. Consider a dedicated machine or a cheap VPS instead.
 - **Public list:** being listed means strangers will connect. Use `Admins=` carefully, keep `TestCommands=false`, and use `/kick` and `/ban` against abusers.
@@ -65,9 +65,9 @@ Opening a port makes your machine reachable from the internet. Things to know:
 | `WelcomeEnabled` / `WelcomeMessage` | | Message sent on join. Use `\n` for a new line. Placeholders: `{name} {server} {players} {max}` |
 | `Public` | | true = try to appear in the public list |
 | `PublicName` | | Name shown in the public list |
-| `RegistryUrl` | | Registry address: `http://REGISTRY-IP:7778/register` |
-| `RunRegistry` | false | true = THIS server also hosts the list (open the TCP port) |
-| `RegistryPort` | 7778 | TCP port of the list |
+| `RegistryUrl` | | Registry address: `https://REGISTRY-DOMAIN/register` |
+| `RunRegistry` | false | true = THIS server also hosts the list (put it behind an HTTPS proxy) |
+| `RegistryPort` | 7778 | Local port of the list (keep it closed to the internet) |
 | `PublicHost` | | This server's public IP or domain |
 
 Lines starting with `#` are comments. After editing, use `/reload` in the console.
@@ -82,17 +82,30 @@ Open the mod menu (F9) in game: it shows "Your SteamID64". Put it in `Admins=`.
       Public=true
       PublicName=My Server
       PublicHost=YOUR.PUBLIC.IP
-      RegistryUrl=http://172.93.111.168:7778/register
+      RegistryUrl=https://sailwindmmo.duckdns.org/register
       RunRegistry=false
 
-- If you host the list yourself: `RunRegistry=true`, open TCP 7778 and `RegistryUrl=http://127.0.0.1:7778/register`.
+- If you host the list yourself: `RunRegistry=true`, set up HTTPS (below) and `RegistryUrl=http://127.0.0.1:7778/register`.
 - On Windows the registry may require running the server as administrator (or allowing the address with `netsh http add urlacl`).
-- If the server does not show up: check `PublicHost`, the ports (UDP 7777 and TCP 7778) and the `[registry]` messages in the console.
+- If the server does not show up: check `PublicHost`, the ports (UDP 7777 and TCP 443) and the `[registry]` messages in the console.
 - The list name comes from `PublicName`. The ping shown in the list is the full round-trip time.
+
+### HTTPS for the registry (registry host only)
+The registry speaks plain HTTP on local port 7778. Put a reverse proxy with a certificate in front of it.
+1. Point a domain (A record) to the server's public IP.
+2. Install Caddy (https://caddyserver.com/docs/install) and set `/etc/caddy/Caddyfile` to:
+
+       registry.example.com {
+           reverse_proxy localhost:7778
+       }
+
+3. `sudo ufw allow 80,443/tcp`, `sudo ufw delete allow 7778/tcp`, `sudo systemctl reload caddy`.
+
+Caddy obtains and renews the certificate by itself.
 
 ## 8. Commands
 ### Server console
-`/kick <name>`, `/ban <name>`, `/say <message>`, `/stats`, `/reload`, `/bots <n>` (load-test bots).
+`/kick <name>`, `/ban <name>`, `/say <message>`, `/stats`, `/reload`.
 ### In-game chat (admins)
 `/kick <name>` and the other admin commands. To become an admin, put your SteamID64 in `Admins=` and reconnect.
 ### Weather test commands (only with `TestCommands=true`)

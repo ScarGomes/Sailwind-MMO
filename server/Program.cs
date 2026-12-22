@@ -93,8 +93,6 @@ internal class Program
 
 	private static readonly Dictionary<int, PlayerSession> SessionsById = new Dictionary<int, PlayerSession>();
 
-	private static readonly List<StressBot> Bots = new List<StressBot>();
-
 	private static int WorldAuthorityPeerId = -1;
 
 	// Server-owned world clock. The first player only seeds it; after that the server keeps the time.
@@ -116,13 +114,7 @@ internal class Program
 
 	private static readonly NetDataWriter Writer = new NetDataWriter();
 
-	private static readonly Random Rng = new Random();
-
-	private static readonly Stopwatch BotClock = Stopwatch.StartNew();
-
 	private static readonly ConcurrentQueue<Action> MainThreadQueue = new ConcurrentQueue<Action>();
-
-	private static Vector3 LastAnchorPos = new Vector3(-11500f, 0f, -6500f);
 
 	private static readonly Dictionary<ulong, PendingAuthEntry> PendingAuth = new Dictionary<ulong, PendingAuthEntry>();
 
@@ -654,7 +646,6 @@ internal class Program
 								}
 								value.HasPos = true;
 								value.RealPos = vector;
-								LastAnchorPos = vector;
 							}
 							else if (flag2 && !flag3)
 							{
@@ -664,7 +655,6 @@ internal class Program
 								}
 								value.HasPos = true;
 								value.RealPos = vector2;
-								LastAnchorPos = vector2;
 							}
 							long tickCount2 = Environment.TickCount64;
 							float num8 = NearDistance * NearDistance;
@@ -857,7 +847,7 @@ internal class Program
 					Writer.Put("SWMP_INFO");
 					Writer.Put(14);
 					Writer.Put((PublicList.Public && !string.IsNullOrWhiteSpace(PublicList.PublicName)) ? PublicList.PublicName.Trim() : ServerName);
-					Writer.Put(SessionsByPeer.Count + Bots.Count);
+					Writer.Put(SessionsByPeer.Count);
 					Writer.Put(MaxPlayers);
 					net.SendUnconnectedMessage(Writer, ep);
 				}
@@ -876,8 +866,7 @@ internal class Program
 		Console.WriteLine($" UDP port: {Port} | Max players: {MaxPlayers}");
 		Console.WriteLine($" Protocol: P{14} | Near: {NearDistance}m @20Hz | Mid: {MidIntervalMs}ms | Far >{FarRelayDistance}m: {FarIntervalMs}ms | Steam: " + (SteamAuth.Enabled ? "ownership validated" : "NOT validated"));
 		Console.WriteLine($" Registered admins: {AdminSteamIds.Count}");
-		Console.WriteLine(" Hotkeys: [+] +1 bot | [5] +5 bots | [-] -1 bot | [0] clear bots");
-		Console.WriteLine(" Commands: /kick <name>, /ban <name>, /say <msg>, /bots <count>, /stats, /reload");
+		Console.WriteLine(" Commands: /kick <name>, /ban <name>, /say <msg>, /stats, /reload");
 		Console.WriteLine("================================================");
 		Thread thread = new Thread((ThreadStart)delegate
 		{
@@ -909,12 +898,6 @@ internal class Program
 				}
 			}
 			long tickCount = Environment.TickCount64;
-			if (Bots.Count > 0 && tickCount - num >= 50)
-			{
-				float dt = (float)(tickCount - num) / 1000f;
-				num = tickCount;
-				TickBots(net, dt);
-			}
 			TickClock(net, tickCount);
 			WeatherSim.Tick(Players, tickCount, Writer);
 			FlushPendingMeta(net, tickCount);
@@ -991,38 +974,6 @@ internal class Program
 					goto IL_01b3;
 				}
 				ConsoleKeyInfo consoleKeyInfo = Console.ReadKey(intercept: true);
-				if (consoleKeyInfo.KeyChar == '+' || consoleKeyInfo.KeyChar == '=')
-				{
-					MainThreadQueue.Enqueue(delegate
-					{
-						SpawnBots(net, 1);
-					});
-					continue;
-				}
-				if (consoleKeyInfo.KeyChar == '5')
-				{
-					MainThreadQueue.Enqueue(delegate
-					{
-						SpawnBots(net, 5);
-					});
-					continue;
-				}
-				if (consoleKeyInfo.KeyChar == '-')
-				{
-					MainThreadQueue.Enqueue(delegate
-					{
-						RemoveBots(net, 1);
-					});
-					continue;
-				}
-				if (consoleKeyInfo.KeyChar == '0')
-				{
-					MainThreadQueue.Enqueue(delegate
-					{
-						RemoveBots(net, Bots.Count);
-					});
-					continue;
-				}
 				Console.Write(consoleKeyInfo.KeyChar);
 				string text = Console.ReadLine() ?? "";
 				string line = (consoleKeyInfo.KeyChar + text).Trim();
@@ -1140,20 +1091,6 @@ internal class Program
 			Writer.Put((byte)8);
 			Writer.Put(value);
 			net.SendToAll(Writer, DeliveryMethod.ReliableOrdered);
-		}
-		else if (text.StartsWith("/bots ", StringComparison.OrdinalIgnoreCase))
-		{
-			if (int.TryParse(text.Substring(6).Trim(), out var result))
-			{
-				if (result <= 0)
-				{
-					RemoveBots(net, Bots.Count);
-				}
-				else
-				{
-					SpawnBots(net, Math.Min(result, 100));
-				}
-			}
 		}
 		else if (text.Equals("/stats", StringComparison.OrdinalIgnoreCase))
 		{
@@ -1409,17 +1346,16 @@ internal class Program
 		TimeSpan totalProcessorTime = Process.GetCurrentProcess().TotalProcessorTime;
 		double num6 = ((statLastMs == 0L) ? 0.0 : ((totalProcessorTime - statCpuPrev).TotalSeconds / num / (double)Environment.ProcessorCount * 100.0));
 		CultureInfo invariantCulture = CultureInfo.InvariantCulture;
-		object[] buffer = new object[9];
+		object[] buffer = new object[8];
 		buffer[0] = Players.Count;
-		buffer[1] = Bots.Count;
-		buffer[2] = (double)(num2 - statBytesSentPrev) / 1024.0 / num;
-		buffer[3] = (double)(num3 - statBytesRecvPrev) / 1024.0 / num;
-		buffer[4] = (double)(num5 - statPktSentPrev) / num;
-		buffer[5] = (double)(num4 - statPktRecvPrev) / num;
-		buffer[6] = num6;
-		buffer[7] = (double)GC.GetTotalMemory(forceFullCollection: false) / 1048576.0;
-		buffer[8] = GC.CollectionCount(0);
-		string result = string.Format(invariantCulture, "[STATS] players={0} bots={1} | up={2:F1} KB/s down={3:F1} KB/s | pkt out={4:F0}/s in={5:F0}/s | cpu={6:F1}% | mem={7:F0} MB | gc0={8}", buffer);
+		buffer[1] = (double)(num2 - statBytesSentPrev) / 1024.0 / num;
+		buffer[2] = (double)(num3 - statBytesRecvPrev) / 1024.0 / num;
+		buffer[3] = (double)(num5 - statPktSentPrev) / num;
+		buffer[4] = (double)(num4 - statPktRecvPrev) / num;
+		buffer[5] = num6;
+		buffer[6] = (double)GC.GetTotalMemory(forceFullCollection: false) / 1048576.0;
+		buffer[7] = GC.CollectionCount(0);
+		string result = string.Format(invariantCulture, "[STATS] players={0} | up={1:F1} KB/s down={2:F1} KB/s | pkt out={3:F0}/s in={4:F0}/s | cpu={5:F1}% | mem={6:F0} MB | gc0={7}", buffer);
 		statBytesSentPrev = num2;
 		statBytesRecvPrev = num3;
 		statPktSentPrev = num5;
@@ -1453,83 +1389,6 @@ internal class Program
 		}
 	}
 
-	private static void SpawnBots(NetManager net, int count)
-	{
-		for (int i = 0; i < count; i++)
-		{
-			int id = -1000 - Rng.Next(1, 900000);
-			StressBot stressBot = new StressBot
-			{
-				Id = id,
-				Name = "Bot_" + (Bots.Count + 1),
-				BoatSig = "IDX:-1|NAME:Bot boat|RND:" + Rng.Next(0, 1000000) + "|PARTS:|SAILS:|PAINT:",
-				Angle = (float)(Rng.NextDouble() * Math.PI * 2.0),
-				Radius = 120f + (float)Bots.Count * 14f,
-				Speed = 4.5f + (float)(Rng.NextDouble() * 3.0)
-			};
-			Bots.Add(stressBot);
-			Writer.Reset();
-			Writer.Put((byte)4);
-			Writer.Put(stressBot.Id);
-			Writer.Put(stressBot.Name);
-			Writer.Put(stressBot.BoatSig);
-			Writer.Put(0uL);
-			net.SendToAll(Writer, DeliveryMethod.ReliableOrdered);
-		}
-		Console.WriteLine($"[BOTS] Active: {Bots.Count}");
-	}
-
-	private static void RemoveBots(NetManager net, int count)
-	{
-		int num = 0;
-		while (num < count && Bots.Count > 0)
-		{
-			int index = Bots.Count - 1;
-			StressBot stressBot = Bots[index];
-			Bots.RemoveAt(index);
-			num++;
-			Writer.Reset();
-			Writer.Put((byte)5);
-			Writer.Put(stressBot.Id);
-			net.SendToAll(Writer, DeliveryMethod.ReliableOrdered);
-		}
-		Console.WriteLine($"[BOTS] Active: {Bots.Count}");
-	}
-
-	private static void TickBots(NetManager net, float dt)
-	{
-		if (SessionsByPeer.Count != 0)
-		{
-			for (int i = 0; i < Bots.Count; i++)
-			{
-				StressBot stressBot = Bots[i];
-				float num = stressBot.Speed / Math.Max(40f, stressBot.Radius);
-				stressBot.Angle += num * dt;
-				float num2 = LastAnchorPos.X + MathF.Cos(stressBot.Angle) * stressBot.Radius;
-				float num3 = LastAnchorPos.Z + MathF.Sin(stressBot.Angle) * stressBot.Radius;
-				stressBot.CurrentRealPos = new Vector3(num2, 0f, num3);
-				float angle = stressBot.Angle + (float)Math.PI / 2f;
-				Quaternion q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, angle);
-				Writer.Reset();
-				Writer.Put((byte)1);
-				Writer.Put(stressBot.Id);
-				Writer.Put((byte)1);
-				Writer.Put((float)BotClock.Elapsed.TotalSeconds);
-				Writer.Put(num2);
-				Writer.Put(0f);
-				Writer.Put(num3);
-				Writer.Put(short.MinValue);
-				PutQ(q);
-				PutQ(Quaternion.Identity);
-				PutQ(Quaternion.Identity);
-				Writer.Put((byte)0);
-				net.SendToAll(Writer, DeliveryMethod.Unreliable);
-				cntOutPkts += Players.Count;
-				cntOutBytes += (long)(Writer.Length + 28) * (long)Players.Count;
-			}
-		}
-	}
-
 	private static void SendAllMetaTo(NetManager net, PlayerSession target)
 	{
 		foreach (PlayerSession value in SessionsByPeer.Values)
@@ -1544,16 +1403,6 @@ internal class Program
 				Writer.Put(value.SteamId);
 				target.Peer.Send(Writer, DeliveryMethod.ReliableOrdered);
 			}
-		}
-		for (int i = 0; i < Bots.Count; i++)
-		{
-			Writer.Reset();
-			Writer.Put((byte)4);
-			Writer.Put(Bots[i].Id);
-			Writer.Put(Bots[i].Name);
-			Writer.Put(Bots[i].BoatSig);
-			Writer.Put(0uL);
-			target.Peer.Send(Writer, DeliveryMethod.ReliableOrdered);
 		}
 	}
 
@@ -1599,7 +1448,7 @@ internal class Program
 			{
 				"# Sailwind \"MMO\" dedicated server configuration", "ServerName=Sailwind \"MMO\" Server", "Port=7777", "MaxPlayers=64", "FarRelayDistance=8000", "# Near (up to NearDistance): 20 Hz. Mid: one packet every MidIntervalMs. Far (> FarRelayDistance): one every FarIntervalMs", "NearDistance=2500", "MidIntervalMs=100", "FarIntervalMs=250", "# Prints statistics (bandwidth, CPU, memory) every N seconds. 0 = off (use /stats)",
 				"StatsIntervalSec=0", "# SteamID64 of the admins, comma separated (e.g. Admins=76561198000000000,76561198111111111)", "Admins=", "# Welcome message sent to each player when they join (empty = off). Use \\n for a new line. Placeholders: {name} {server} {players} {max}", "# Admin weather test commands (/newwind /wind /storm /weather). Keep false on a real server", "TestCommands=false", "WelcomeEnabled=true", "WelcomeMessage=", "# Public server list: Public=true makes this server appear in the list inside the game", "Public=false",
-				"PublicName=", "# Address of the registry that keeps the list (http://<registry-ip>:7778/register)", "RegistryUrl=", "# true = THIS server also hosts the list (TCP port RegistryPort must be open). PublicHost = this server's public IP/domain", "RunRegistry=false", "RegistryPort=7778", "PublicHost="
+				"PublicName=", "# Address of the registry that keeps the list (https://sailwindmmo.duckdns.org/register)", "RegistryUrl=", "# true = THIS server also hosts the list (TCP port RegistryPort must be open). PublicHost = this server's public IP/domain", "RunRegistry=false", "RegistryPort=7778", "PublicHost="
 			});
 			return;
 		}
@@ -1718,7 +1567,7 @@ internal class Program
 		{
 			File.AppendAllLines(path, new string[13]
 			{
-				"", "# Welcome message sent to each player when they join (empty = off). Use \\n for a new line. Placeholders: {name} {server} {players} {max}", "WelcomeEnabled=true", "WelcomeMessage=", "# Public server list: Public=true makes this server appear in the list inside the game", "Public=false", "PublicName=", "# Address of the registry that keeps the list (http://<registry-ip>:7778/register)", "RegistryUrl=", "# true = THIS server also hosts the list (TCP port RegistryPort must be open). PublicHost = this server's public IP/domain",
+				"", "# Welcome message sent to each player when they join (empty = off). Use \\n for a new line. Placeholders: {name} {server} {players} {max}", "WelcomeEnabled=true", "WelcomeMessage=", "# Public server list: Public=true makes this server appear in the list inside the game", "Public=false", "PublicName=", "# Address of the registry that keeps the list (https://sailwindmmo.duckdns.org/register)", "RegistryUrl=", "# true = THIS server also hosts the list (TCP port RegistryPort must be open). PublicHost = this server's public IP/domain",
 				"RunRegistry=false", "RegistryPort=7778", "PublicHost="
 			});
 		}
