@@ -1,0 +1,25 @@
+# Sailwind "MMO" 0.12.4
+
+Multiplayer mod for Sailwind (BepInEx). Sail and meet other players; the rest of the game stays the same.
+**The mod is still in development and may be unstable or have bugs.**
+
+## For players
+1. Install BepInEx 5 in your Sailwind folder and copy `SailwindMP.dll` to `BepInEx/plugins`.
+2. Start the game through Steam, load a save and press **F9** to open the multiplayer menu.
+3. Pick a server from the public list (or type an IP and port in the Direct tab) and connect.
+4. Chat: **Enter** to open it, **Tab** switches between Global and Local. Commands: `/mute name`, `/unmute name`, `/help`.
+5. The on-screen Multiplayer button can be hidden in Settings (F9 still works).
+
+Everyone must use the same mod version as the server. Servers check that you own Sailwind on Steam.
+Hosting from the game menu is disabled: only the dedicated server can verify every player's Steam ownership.
+
+## For server owners
+See `Sailwind-MP-Server-Guide.md`.
+
+## Reporting bugs
+Press **F11** right after the problem happens (saves `BepInEx/SailwindMP_dump.txt`, which includes the latest mod log lines).
+Post that file and `BepInEx/LogOutput.log` in the mod's post on the official Sailwind Discord server.
+Server logs are written to `logs/server-YYYY-MM-DD.log`.
+
+## License
+MIT - see `LICENSE`. Sailwind "MMO" is an unofficial fan-made mod, not affiliated with the Sailwind developer.
