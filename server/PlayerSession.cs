@@ -11,7 +11,7 @@ internal class PlayerSession
 
 	public ulong SteamId;
 
-	public string Name = "Marujo";
+	public string Name = "Sailor";
 
 	public string BoatSig = "";
 

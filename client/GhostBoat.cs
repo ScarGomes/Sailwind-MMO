@@ -557,6 +557,7 @@ public class GhostBoat
 		{
 			return;
 		}
+		LogVisibilityChange(myLocalPos);
 		if (!Allowed)
 		{
 			IsVisible = false;
@@ -586,6 +587,16 @@ public class GhostBoat
 			return;
 		}
 		unloadedFor = 0f;
+		if (retryModelAt > 0f && Time.unscaledTime >= retryModelAt)
+		{
+			retryModelAt = Time.unscaledTime + 10f;
+			// rebuild only when it would change something, so a substitute boat does not blink
+			ParsedSig wanted = ParseSignature(BoatSig);
+			if ((Object)(object)boatVisual == (Object)null || wanted.RandomSeed >= 0 || (Object)(object)FindExactBoatSource(wanted) != (Object)null)
+			{
+				modelDirty = true;
+			}
+		}
 		if (modelDirty)
 		{
 			if (BuildBudget <= 0)
@@ -1035,6 +1046,11 @@ public class GhostBoat
 		rudderTransform = null;
 		wheelTransform = null;
 		hasLocalHull = false;
+		retryModelAt = 0f;
+		if (StripAvatarSig(BoatSig).Length == 0)
+		{
+			return; // boat description not received yet: UpdateMeta rebuilds when it arrives
+		}
 		ParsedSig parsedSig = ParseSignature(BoatSig);
 		if (parsedSig.RandomSeed >= 0)
 		{
@@ -1043,12 +1059,17 @@ public class GhostBoat
 		Transform val = FindExactBoatSource(parsedSig);
 		if ((Object)(object)val == (Object)null)
 		{
-			boatVisual = GameObject.CreatePrimitive((PrimitiveType)3);
-			((Object)boatVisual).name = "FallbackHull";
-			boatVisual.transform.SetParent(root.transform, false);
-			boatVisual.transform.localScale = new Vector3(2.2f, 1f, 6.5f);
-			Object.Destroy((Object)(object)boatVisual.GetComponent<Collider>());
-			return;
+			retryModelAt = Time.unscaledTime + 10f;
+			val = FindSubstituteBoat();
+			if (BoatSig != loggedMissingSig)
+			{
+				loggedMissingSig = BoatSig;
+				Debug.LogWarning((object)("Sailwind \"MMO\": boat model not found for ghost " + Id + ", using " + (((Object)(object)val != (Object)null) ? ((Object)val).name : "nothing") + " and retrying. Signature: " + BoatSig));
+			}
+			if ((Object)(object)val == (Object)null)
+			{
+				return;
+			}
 		}
 		boatVisual = new GameObject("GhostHull_" + ((Object)val).name);
 		boatVisual.transform.SetParent(root.transform, false);
@@ -1352,7 +1373,6 @@ public class GhostBoat
 
 		public Light Light;
 
-		public Transform Dot;
 	}
 
 	private readonly List<Lamp> lamps = new List<Lamp>();
@@ -1431,23 +1451,6 @@ public class GhostBoat
 				Color = color
 			});
 		}
-		foreach (Lamp lamp in lamps)
-		{
-			GameObject dot = GameObject.CreatePrimitive((PrimitiveType)0);
-			((Object)dot).name = "LanternGlow";
-			Object.Destroy((Object)(object)dot.GetComponent<Collider>());
-			dot.transform.SetParent(lampRoot.transform, false);
-			dot.transform.localPosition = lamp.Pos;
-			Renderer renderer = dot.GetComponent<Renderer>();
-			renderer.shadowCastingMode = ShadowCastingMode.Off;
-			renderer.receiveShadows = false;
-			Material glow = GlowMaterial(lamp.Color);
-			if ((Object)(object)glow != (Object)null)
-			{
-				renderer.sharedMaterial = glow;
-			}
-			lamp.Dot = dot.transform;
-		}
 	}
 
 	private void UpdateLamps(float distance)
@@ -1478,15 +1481,9 @@ public class GhostBoat
 			lampFrame = Time.frameCount;
 			lampLightsThisFrame = 0;
 		}
-		// The glow grows a little with distance so it stays visible as a point at night
-		float size = Mathf.Clamp(distance * 0.0025f, 0.12f, 1.2f);
 		int lightsHere = 0;
 		foreach (Lamp lamp in lamps)
 		{
-			if ((Object)(object)lamp.Dot != (Object)null)
-			{
-				lamp.Dot.localScale = Vector3.one * size;
-			}
 			bool wantLight = distance < LampLightRange && lightsHere < MaxLightsPerBoat && lampLightsThisFrame < MaxLightsTotal;
 			if (wantLight)
 			{
@@ -1679,7 +1676,7 @@ public class GhostBoat
 					}
 					catch (Exception ex)
 					{
-						Debug.LogWarning((object)("Sailwind \"MMO\": cor da vela: " + ex.Message));
+						Debug.LogWarning((object)("Sailwind \"MMO\": sail color: " + ex.Message));
 					}
 				}
 				if ((Object)(object)sailSlot.Cloth != (Object)null && sailSigItem.HasScale)
@@ -1966,7 +1963,32 @@ public class GhostBoat
 			randomSrc = null;
 			return result;
 		}
-		BoatRefs[] array = GetCachedBoatRefs();
+		Transform found = SearchBoat(sig, GetCachedBoatRefs());
+		return ((Object)(object)found != (Object)null) ? found : SearchBoat(sig, Array.FindAll(Resources.FindObjectsOfTypeAll<BoatRefs>(), InScene));
+	}
+
+	private static Transform FindSubstituteBoat()
+	{
+		Transform best = null;
+		foreach (BoatRefs boat in Array.FindAll(Resources.FindObjectsOfTypeAll<BoatRefs>(), InScene))
+		{
+			string name = ((Object)boat).name;
+			if (name.IndexOf("NPC", StringComparison.OrdinalIgnoreCase) < 0 && ((Object)(object)best == (Object)null || string.CompareOrdinal(name, ((Object)best).name) < 0))
+			{
+				best = ((Component)boat).transform;
+			}
+		}
+		return best;
+	}
+
+	private static bool InScene(BoatRefs boat)
+	{
+		Scene scene = ((Component)boat).gameObject.scene;
+		return scene.IsValid() && !((Object)((Component)boat).transform.root).name.StartsWith("SailwindMP_");
+	}
+
+	private Transform SearchBoat(ParsedSig sig, BoatRefs[] array)
+	{
 		if (sig.SceneIndex >= 0)
 		{
 			foreach (BoatRefs val in array)
@@ -2079,9 +2101,31 @@ public class GhostBoat
 		return parsedSig;
 	}
 
+	private float retryModelAt;
+
+	private string loggedMissingSig;
+
+	private string lastVisibility = "";
+
+	private float nextVisibilityLog;
+
+	// Records why a boat or avatar appears and disappears (at most once per second)
+	private void LogVisibilityChange(Vector3 me)
+	{
+		string state = "boat=" + ((Object)(object)boatVisual != (Object)null && boatVisual.activeSelf) + " avatar=" + ((Object)(object)avatarRoot != (Object)null && avatarRoot.activeSelf) + " allowed=" + Allowed + " hasBoat=" + hasBoat + " hasPlayer=" + hasPlayer;
+		if (state == lastVisibility || Time.unscaledTime < nextVisibilityLog)
+		{
+			return;
+		}
+		lastVisibility = state;
+		nextVisibilityLog = Time.unscaledTime + 1f;
+		Debug.Log((object)("Sailwind \"MMO\": ghost " + Id + " " + state + " distance=" + Vector3.Distance(root.transform.position, me).ToString("0") + " overlapHidden=" + (Time.unscaledTime < overlapHideUntil) + " insideMyBoat=" + (Time.unscaledTime < avatarInsideUntil)));
+	}
+
 	public string DebugInfo()
 	{
 		StringBuilder stringBuilder = new StringBuilder();
+		stringBuilder.Append("  sig=").Append(BoatSig).Append(" model=").Append((Object)(object)boatVisual != (Object)null ? ((Object)boatVisual).name : "none").AppendLine();
 		stringBuilder.Append("  allowed=").Append(Allowed).Append(" hasBoat=").Append(hasBoat).Append(" hasPlayer=").Append(hasPlayer)
 			.Append(" playerSnaps=").Append(playerSnaps.Count)
 			.Append(" avatarActive=").Append((Object)(object)avatarRoot != (Object)null && avatarRoot.activeSelf)

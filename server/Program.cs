@@ -382,7 +382,7 @@ internal class Program
 		string url = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?key=" + Uri.EscapeDataString(SteamWebApiKey) + "&steamids=" + steamId;
 		Task.Run(async () =>
 		{
-			string official = "Marujo " + (steamId % 10000);
+			string official = "Sailor " + (steamId % 10000);
 			try
 			{
 				using JsonDocument json = JsonDocument.Parse(await SteamWeb.GetStringAsync(url));
@@ -435,7 +435,7 @@ internal class Program
 					Peer = netPeer,
 					Id = id,
 					SteamId = steamId,
-					Name = UniqueName(string.IsNullOrWhiteSpace(name) ? ("Marujo " + id) : SanitizeChat(name)),
+					Name = UniqueName(string.IsNullOrWhiteSpace(name) ? ("Sailor " + id) : SanitizeChat(name)),
 					BoatSig = (boatSig ?? ""),
 					IsAdmin = flag
 				};
@@ -468,7 +468,7 @@ internal class Program
 		}
 		catch
 		{
-			Reject(req, "Pacote de conexao invalido.");
+			Reject(req, "Invalid connection packet.");
 		}
 	}
 
@@ -527,12 +527,12 @@ internal class Program
 				req.Data.GetString();
 				if (num7 != ProtocolVersion)
 				{
-					Reject(req, "Protocolo incompativel (esperado P" + ProtocolVersion + ").");
+					Reject(req, "Incompatible mod version (server expects protocol P" + ProtocolVersion + ").");
 					return;
 				}
 				if (!OpenRequest(req))
 				{
-					Reject(req, "Pacote de conexao invalido.");
+					Reject(req, "Invalid connection packet.");
 					return;
 				}
 				int num8 = req.Data.GetInt();
@@ -542,7 +542,7 @@ internal class Program
 				ushort num10 = (ushort)((req.Data.AvailableBytes >= 2) ? req.Data.GetUShort() : 0);
 				if (num7 != ProtocolVersion)
 				{
-					Reject(req, "Protocolo incompativel (esperado P" + ProtocolVersion + ").");
+					Reject(req, "Incompatible mod version (server expects protocol P" + ProtocolVersion + ").");
 				}
 				else if (num9 < 76561197960265728L || num9 > 76561199999999999L || num10 < 16)
 				{
@@ -633,7 +633,7 @@ internal class Program
 			}
 			catch
 			{
-				Reject(req, "Pacote de conexao invalido.");
+				Reject(req, "Invalid connection packet.");
 			}
 		};
 		eventBasedNetListener.PeerDisconnectedEvent += delegate(NetPeer peer, DisconnectInfo info)
@@ -1546,7 +1546,7 @@ internal class Program
 		}
 		if (name.Length == 0)
 		{
-			name = "Marujo";
+			name = "Sailor";
 		}
 		string result = name;
 		for (int n = 2; Players.Exists(p => p.Name.Equals(result, StringComparison.OrdinalIgnoreCase)); n++)

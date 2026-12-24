@@ -500,6 +500,8 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 
 	private string lastSentBoatSig = "";
 
+	private float resendBoatAt;
+
 	private float nextMetaCheck;
 
 	internal string lastDisconnectReason = "";
@@ -646,7 +648,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 
 	internal static int MaxLoadedBoats = 24;
 
-	internal const string ModVersion = "0.12.7";
+	internal const string ModVersion = "0.12.8";
 
 	private const int ProtocolVersion = 16;
 
@@ -2579,6 +2581,10 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 			{
 				DrawSettingsTab();
 			}
+			else if (activeTab == 5)
+			{
+				DrawModsTab();
+			}
 			else
 			{
 				DrawAvatarTab();
@@ -2654,13 +2660,14 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 
 	private void DrawTabs(float width)
 	{
-		string[] array = new string[5]
+		string[] array = new string[6]
 		{
 			"Servers",
 			"Direct / Host",
 			"Players (" + TotalPlayers() + ")",
 			"Settings",
-			"Character"
+			"Character",
+			"Mods"
 		};
 		float num = width / (float)array.Length;
 		Rect rect = GUILayoutUtility.GetRect(width, 34f);
@@ -3200,10 +3207,10 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 		GUILayout.Space(10f);
 		GUILayout.Label("Diagnostics", sSub, Array.Empty<GUILayoutOption>());
 		GUILayout.Space(3f);
-		GUILayout.Label("Found a bug? Press F11 (or the button below) to save BepInEx/SailwindMP_dump.txt, then post it with BepInEx/LogOutput.log in the mod's post on the official Sailwind Discord server. F10 saves the weather details (BepInEx/SailwindMP_weather.txt). The mod is still in development and may be unstable.", sSmall, Array.Empty<GUILayoutOption>());
+		GUILayout.Label("Found a bug? Press F11 (or the button below) to save BepInEx/SailwindMP_dump.txt, then post it with BepInEx/LogOutput.log in the mod's post on the official Sailwind Discord server. F11 also saves the weather and NPC details. The mod is still in development and may be unstable.", sSmall, Array.Empty<GUILayoutOption>());
 		if (Btn("Save log now (F11)", 200f, 30f))
 		{
-			DumpAll();
+			SaveAllLogs();
 			PushToast("Log saved: BepInEx/SailwindMP_dump.txt", ToastKind.Success);
 		}
 		GUILayout.EndScrollView();
@@ -4095,7 +4102,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 			NetDataWriter auth = new NetDataWriter();
 			auth.Put(myId);
 			auth.Put(cfgName.Value);
-			auth.Put(BuildBoatSignature());
+			auth.Put(""); // the boat is sent after connecting: the request has a size limit
 			auth.Put(steamId);
 			auth.Put((ushort)ticketBytes.Length);
 			if (ticketBytes.Length != 0)
@@ -4219,6 +4226,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 			Logger.LogInfo((object)"Connected to server!");
 			PushToast("Connected to server", ToastKind.Success);
 			rosterReceived = false;
+			resendBoatAt = Time.unscaledTime + 5f;
 			SystemMessage("Connected. Press " + ((object)cfgChatKey.Value).ToString() + " to chat, /help for commands.");
 			string text = BuildBoatSignature();
 			if (!string.IsNullOrEmpty(text))
@@ -4721,6 +4729,11 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 			if ((Object)(object)myBoatTransform != (Object)(object)cachedBoatT || unscaledTime >= nextMetaCheck)
 			{
 				nextMetaCheck = unscaledTime + 1.5f;
+				if (resendBoatAt > 0f && unscaledTime >= resendBoatAt)
+				{
+					resendBoatAt = 0f;
+					lastSentBoatSig = "";
+				}
 				string text = BuildBoatSignature();
 				if (!string.IsNullOrEmpty(text) && text != lastSentBoatSig)
 				{
@@ -4876,6 +4889,23 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 	private static Quaternion ReadQ(NetPacketReader r)
 	{
 		return new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat());
+	}
+
+	// F11 and the Settings button: every diagnostic file at once
+	private void SaveAllLogs()
+	{
+		foreach (Action dump in new Action[3] { DumpAll, WeatherDump, DumpNpcs })
+		{
+			try
+			{
+				dump();
+			}
+			catch (Exception ex)
+			{
+				Logger.LogWarning((object)("Log dump failed: " + ex.Message));
+			}
+		}
+		PushToast("Logs saved in the BepInEx folder", ToastKind.Success);
 	}
 
 	private void DumpNpcs()
@@ -6557,16 +6587,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 		}
 		if (Input.GetKeyDown((KeyCode)292))
 		{
-			DumpAll();
-			PushToast("Log saved: BepInEx/SailwindMP_dump.txt", ToastKind.Success);
-		}
-		if (Input.GetKeyDown((KeyCode)291))
-		{
-			WeatherDump();
-		}
-		if (Input.GetKeyDown((KeyCode)289))
-		{
-			DumpNpcs();
+			SaveAllLogs();
 		}
 		AvatarPreviewTick();
 		if (reconnectAt > 0f && !IsHost && !IsClient && Time.unscaledTime >= reconnectAt)
@@ -6731,6 +6752,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 	private void LateUpdate()
 	{
 		WarpGuard();
+		KeepOwnDay();
 	}
 
 	private void ApplyState(int id, float ts, bool hasBoat, Vector3 real, float rel, Quaternion rot, bool hasPlayer, bool isPlayerLocal, Vector3 pPos, float pyaw, Quaternion rudderRot, Quaternion wheelRot, float[] sailUnrolls, Quaternion[] sailRots)
@@ -8084,31 +8106,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 		{
 			return;
 		}
-		if (!IsWorldAuthority && hasTimeTarget && (Object)(object)Sun.sun != (Object)null && !sleepWarpActive && !GameState.sleeping)
-		{
-			Sun sun = Sun.sun;
-			float num = (Time.unscaledTime - tgtRecvAt) * Mathf.Max(0f, tgtTimescale);
-			double num2 = (double)tgtDay * 24.0 + (double)tgtGlobalTime + (double)num;
-			double num3 = (double)GameState.day * 24.0 + (double)sun.globalTime;
-			double num4 = num2 - num3;
-			if (Math.Abs(num4) > 1.0)
-			{
-				sun.globalTime = (float)(num2 - (double)(GameState.day = (int)Math.Floor(num2 / 24.0)) * 24.0);
-			}
-			else if (Math.Abs(num4) > 0.002)
-			{
-				float num5 = sun.globalTime + (float)num4 * Mathf.Clamp01(dt * 1.5f);
-				if (num5 >= 24f)
-				{
-					num5 -= 24f;
-				}
-				else if (num5 < 0f)
-				{
-					num5 += 24f;
-				}
-				sun.globalTime = num5;
-			}
-		}
+		SyncHour(dt);
 		if (!IsRegionAuthority && windOverridden && Time.unscaledTime - lastRegionWeatherAt > 3f)
 		{
 			ResetRegionWeather();
@@ -8142,6 +8140,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 
 	private void ResetWorldSync()
 	{
+		slept = false;
 		if (windOverridden)
 		{
 			ReleaseWindTimers();
@@ -8170,7 +8169,7 @@ public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 			stringBuilder.AppendLine(MpLogRing.Dump());
 			stringBuilder.AppendLine("--- end log ---");
 			stringBuilder.AppendLine("timeScale=" + Time.timeScale + " fixedDelta=" + Time.fixedDeltaTime);
-			stringBuilder.AppendLine("Sun: " + (((Object)(object)Sun.sun != (Object)null) ? (Sun.sun.globalTime.ToString("F2") + " dia " + GameState.day) : "null"));
+			stringBuilder.AppendLine("Sun: " + (((Object)(object)Sun.sun != (Object)null) ? (Sun.sun.globalTime.ToString("F2") + " day " + GameState.day) : "null"));
 			Vector3 currentWind = Wind.currentWind;
 			string text = currentWind.ToString();
 			currentWind = Wind.currentBaseWind;

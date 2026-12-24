@@ -39,6 +39,12 @@ public static class AvatarFactory
 				{
 					continue;
 				}
+				// Body built by the Sailwind Player Model mod: not a stable template
+				Transform parent0 = ((Component)val2).transform.parent;
+				if ((Object)(object)parent0 != (Object)null && ((Object)parent0).name == "LocalPlayerBodyRoot")
+				{
+					continue;
+				}
 				int num2 = 0;
 				if ((Object)(object)((Component)val2).GetComponentInParent<NPCBoatController>() == (Object)null && (Object)(object)((Component)val2).GetComponentInParent<NPCFishingBoat>() == (Object)null)
 				{
