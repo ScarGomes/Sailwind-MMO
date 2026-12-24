@@ -23,8 +23,8 @@ using UnityEngine.SceneManagement;
 
 namespace SailwindMP;
 
-[BepInPlugin("com.sailwindmmo.mod", "Sailwind \"MMO\"", "0.12.4")]
-public class MPPlugin : BaseUnityPlugin, INetEventListener
+[BepInPlugin("com.sailwindmmo.mod", "Sailwind \"MMO\"", MPPlugin.ModVersion)]
+public partial class MPPlugin : BaseUnityPlugin, INetEventListener
 {
 	internal class ChatLine
 	{
@@ -72,6 +72,9 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		public int Port;
 
 		public bool IsPublic;
+
+		// Network protocol reported by the server (0 = unknown). Only this decides compatibility, not the mod version
+		public int Protocol;
 
 		public string Status = "Waiting...";
 
@@ -643,9 +646,9 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 
 	internal static int MaxLoadedBoats = 24;
 
-	private const string ModVersion = "0.12.4";
+	internal const string ModVersion = "0.12.7";
 
-	private const int ProtocolVersion = 14;
+	private const int ProtocolVersion = 16;
 
 	private const uint SailwindAppId = 1764530u;
 
@@ -666,6 +669,8 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 	internal ConfigEntry<int> cfgMaxLoadedBoats;
 
 	internal ConfigEntry<bool> cfgNameTags;
+
+	internal ConfigEntry<bool> cfgGhostLamps;
 
 	internal ConfigEntry<bool> cfgAutoReconnect;
 
@@ -1387,7 +1392,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			}
 			else if (serverPeer != null && serverPeer.ConnectionState == ConnectionState.Connected)
 			{
-				serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+				SecureSend(writer, DeliveryMethod.ReliableOrdered);
 			}
 		}
 	}
@@ -2394,6 +2399,11 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		GUI.color = color;
 	}
 
+	private string ChatPrefix(ChatLine line)
+	{
+		return ((line.Channel == 1 && !chatOpen) ? "[Local] " : "") + line.Name + ": ";
+	}
+
 	private void DrawChat(float vw, float vh)
 	{
 		if (!IsHost && !IsClient)
@@ -2419,8 +2429,31 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			num4--;
 		}
 		float num5 = (chatOpen ? 34f : 0f);
-		float num6 = (float)list.Count * num2 + 10f;
 		float num7 = vh - 40f;
+		// Each line is as tall as its wrapped text
+		float inner = num - 16f;
+		List<float> heights = new List<float>(list.Count);
+		List<float> prefixes = new List<float>(list.Count);
+		float total = 0f;
+		for (int i = 0; i < list.Count; i++)
+		{
+			ChatLine line = list[i];
+			float prefix = (line.System ? 0f : Mathf.Min(sChatLine.CalcSize(new GUIContent(ChatPrefix(line))).x + 2f, inner * 0.5f));
+			float height = Mathf.Max(num2, sChatLine.CalcHeight(new GUIContent(line.Text), inner - prefix) + 3f);
+			prefixes.Add(prefix);
+			heights.Add(height);
+			total += height;
+		}
+		// Drop the oldest lines when the box would get too tall
+		float maxHeight = Mathf.Max(120f, vh * 0.45f);
+		while (list.Count > 1 && total > maxHeight)
+		{
+			total -= heights[0];
+			list.RemoveAt(0);
+			heights.RemoveAt(0);
+			prefixes.RemoveAt(0);
+		}
+		float num6 = total + 10f;
 		if (list.Count > 0)
 		{
 			Color color = GUI.color;
@@ -2435,11 +2468,11 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			DrawChatTab(new Rect(114f, num10, 92f, 24f), 1, "Local");
 		}
 		float num8 = num7 - num5 - num6 + 5f;
-		Rect val = default(Rect);
-		foreach (ChatLine item in list)
+		for (int i = 0; i < list.Count; i++)
 		{
+			ChatLine item = list[i];
 			float num9 = (chatOpen ? 1f : Mathf.Clamp01((num3 - (unscaledTime - item.Born)) / 1.5f));
-			val = new Rect(26f, num8, num - 16f, num2);
+			Rect val = new Rect(26f, num8, inner, heights[i]);
 			Color color2 = GUI.color;
 			if (item.System)
 			{
@@ -2448,16 +2481,14 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			}
 			else
 			{
-				string text = ((item.Channel == 1 && !chatOpen) ? "[Local] " : "") + item.Name + ": ";
-				Vector2 val2 = sChatLine.CalcSize(new GUIContent(text));
 				Color val3 = Color.Lerp(item.NameColor, Color.white, 0.45f);
 				GUI.color = new Color(val3.r, val3.g, val3.b, num9);
-				GUI.Label(val, text, sChatLine);
+				GUI.Label(new Rect(val.x, val.y, prefixes[i], num2), ChatPrefix(item), sChatLine);
 				GUI.color = new Color(1f, 1f, 1f, num9);
-				GUI.Label(new Rect(val.x + val2.x, val.y, val.width - val2.x, num2), item.Text, sChatLine);
+				GUI.Label(new Rect(val.x + prefixes[i], val.y, val.width - prefixes[i], val.height), item.Text, sChatLine);
 			}
 			GUI.color = color2;
-			num8 += num2;
+			num8 += heights[i];
 		}
 		if (!chatOpen)
 		{
@@ -2602,7 +2633,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 	{
 		GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
 		GUILayout.Label("SAILWIND \"MMO\"", sTitle, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(34f) });
-		GUILayout.Label("v0.12.4", sSmall, (GUILayoutOption[])(object)new GUILayoutOption[2] { GUILayout.Height(34f), GUILayout.Width(64f) });
+		GUILayout.Label("v" + ModVersion, sSmall, (GUILayoutOption[])(object)new GUILayoutOption[2] { GUILayout.Height(34f), GUILayout.Width(64f) });
 		GUILayout.FlexibleSpace();
 		Dot((LocalSteamId64 != 0) ? cGood : cBad);
 		GUILayout.Label((LocalSteamId64 != 0) ? "Steam verified" : "Steam not detected", (LocalSteamId64 != 0) ? sChip : sChipBad, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(30f) });
@@ -2720,13 +2751,13 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			GUILayout.EndVertical();
 		}
 		GUILayout.Space(8f);
-		GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
-		GUILayout.Space(24f);
-		GUILayout.Label("Server", sSub, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Width(250f) });
-		GUILayout.Label("Address", sSub, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Width(190f) });
-		GUILayout.Label("Players", sSub, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Width(80f) });
-		GUILayout.Label("Ping", sSub, Array.Empty<GUILayoutOption>());
-		GUILayout.EndHorizontal();
+		// Column titles use the same x positions as the rows below, so they stay aligned
+		Rect header = GUILayoutUtility.GetRect(10f, 24f, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.ExpandWidth(true) });
+		GUI.Label(new Rect(header.x + 30f, header.y, 245f, header.height), "Server", sSub);
+		GUI.Label(new Rect(header.x + 282f, header.y, 190f, header.height), "Address", sSub);
+		GUI.Label(new Rect(header.x + 474f, header.y, 80f, header.height), "Players", sSub);
+		GUI.Label(new Rect(header.x + 556f, header.y, 104f, header.height), "Ping", sSub);
+		GUI.Label(new Rect(header.x + 672f, header.y, 100f, header.height), "Version", sSub);
 		Separator();
 		float num = (showAddForm ? 190f : 270f);
 		serverScrollPos = GUILayout.BeginScrollView(serverScrollPos, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(num) });
@@ -2746,7 +2777,20 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			GUI.Label(new Rect(rect.x + 282f, rect.y, 190f, rect.height), serverEntry.Ip + ":" + serverEntry.Port, sLabel);
 			GUI.Label(new Rect(rect.x + 474f, rect.y, 80f, rect.height), (serverEntry.Players >= 0) ? (serverEntry.Players + "/" + serverEntry.MaxPlayers) : "-", sLabel);
 			SignalBars(new Rect(rect.x + 556f, rect.y + 7f, 24f, 20f), serverEntry.PingMs, serverEntry.Online);
-			GUI.Label(new Rect(rect.x + 586f, rect.y, 110f, rect.height), serverEntry.Online ? (serverEntry.PingMs + " ms") : serverEntry.Status, serverEntry.Online ? sLabel : sSmall);
+			GUI.Label(new Rect(rect.x + 586f, rect.y, 82f, rect.height), serverEntry.Online ? (serverEntry.PingMs + " ms") : serverEntry.Status, serverEntry.Online ? sLabel : sSmall);
+			if (serverEntry.Online && serverEntry.Protocol > 0)
+			{
+				if (sCompatible == null)
+				{
+					sCompatible = new GUIStyle(sBold);
+					sCompatible.normal.textColor = cGood;
+					sCompatible.hover.textColor = cGood;
+					sIncompatible = new GUIStyle(sBold);
+					sIncompatible.normal.textColor = cBad;
+					sIncompatible.hover.textColor = cBad;
+				}
+				GUI.Label(new Rect(rect.x + 672f, rect.y, 100f, rect.height), CompatibilityLabel(serverEntry), IsCompatible(serverEntry) ? sCompatible : sIncompatible);
+			}
 			if ((int)Event.current.type == 0 && flag)
 			{
 				selectedServerIndex = i;
@@ -2765,7 +2809,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		GUILayout.Space(8f);
 		GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
 		GUILayout.FlexibleSpace();
-		GUI.enabled = selectedServerIndex >= 0 && selectedServerIndex < serverList.Count && LocalSteamId64 != 0;
+		GUI.enabled = selectedServerIndex >= 0 && selectedServerIndex < serverList.Count && LocalSteamId64 != 0 && IsCompatible(serverList[selectedServerIndex]);
 		if (Btn("Join server", 150f, 34f, sBtnPrimary))
 		{
 			ConnectToEntry(serverList[selectedServerIndex]);
@@ -2782,12 +2826,40 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		}
 	}
 
+	private bool rosterReceived;
+
+
+	private GUIStyle sCompatible;
+
+	private GUIStyle sIncompatible;
+
+	// Unknown (not answered yet) counts as compatible; the server still checks when you connect
+	private static bool IsCompatible(ServerEntry s)
+	{
+		return s.Protocol <= 0 || s.Protocol == ProtocolVersion;
+	}
+
+	private static string CompatibilityLabel(ServerEntry s)
+	{
+		if (s.Protocol == ProtocolVersion)
+		{
+			return "Compatible";
+		}
+		return (s.Protocol > ProtocolVersion) ? "Update mod" : "Old server";
+	}
+
 	private void ConnectToEntry(ServerEntry s)
 	{
+		if (s != null && !IsCompatible(s))
+		{
+			PushToast((s.Protocol > ProtocolVersion) ? "This server needs a newer version of the mod." : "This server runs an older, incompatible version.", ToastKind.Info);
+			return;
+		}
 		if (s != null && IsSaveLoaded())
 		{
 			cfgHostIp.Value = s.Ip;
 			cfgPort.Value = s.Port;
+			CancelReconnect();
 			StartNet(host: false);
 			SetMenuOpen(open: false);
 		}
@@ -2823,6 +2895,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		GUI.enabled = LocalSteamId64 != 0 && !IsHost && !IsClient;
 		if (GUILayout.Button("Join", sBtnPrimary, (GUILayoutOption[])(object)new GUILayoutOption[1] { GUILayout.Height(36f) }))
 		{
+			CancelReconnect();
 			StartNet(host: false);
 			SetMenuOpen(open: false);
 		}
@@ -3081,6 +3154,12 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		if (flag != cfgNameTags.Value)
 		{
 			cfgNameTags.Value = flag;
+		}
+		flag = Switch("Show lantern light on other boats", cfgGhostLamps.Value);
+		if (flag != cfgGhostLamps.Value)
+		{
+			cfgGhostLamps.Value = flag;
+			GhostBoat.LampsEnabled = flag;
 		}
 		flag = Switch("Hide player counts per archipelago", cfgHideArchCounts.Value);
 		if (flag != cfgHideArchCounts.Value)
@@ -3624,9 +3703,9 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			string text = "";
 			int num = 0;
 			int num2 = 64;
-			int num3 = 14;
+			int num3 = ProtocolVersion;
 			int num4 = reader.PeekInt();
-			if (num4 == 14 || (num4 > 0 && num4 < 100 && reader.AvailableBytes > 8))
+			if (num4 == ProtocolVersion || (num4 > 0 && num4 < 100 && reader.AvailableBytes > 8))
 			{
 				num3 = reader.GetInt();
 				text = reader.GetString();
@@ -3659,7 +3738,8 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 					{
 						serverEntry.Name = text;
 					}
-					serverEntry.Status = ((num3 == 14) ? "Online" : ("Versao P" + num3));
+					serverEntry.Protocol = num3;
+					serverEntry.Status = "Online";
 				}
 			}
 		}
@@ -3981,6 +4061,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				UpdateTime = 15,
 				DisconnectTimeout = 10000,
 				PingInterval = 1000,
+				MaxConnectAttempts = 20,
 				UnconnectedMessagesEnabled = true
 			};
 			if (host)
@@ -4011,19 +4092,17 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			}
 			IsClient = true;
 			IsWorldAuthority = false;
-			writer.Reset();
-			writer.Put(14);
-			writer.Put("0.12.4");
-			writer.Put(myId);
-			writer.Put(cfgName.Value);
-			writer.Put(BuildBoatSignature());
-			writer.Put(steamId);
-			writer.Put((ushort)ticketBytes.Length);
+			NetDataWriter auth = new NetDataWriter();
+			auth.Put(myId);
+			auth.Put(cfgName.Value);
+			auth.Put(BuildBoatSignature());
+			auth.Put(steamId);
+			auth.Put((ushort)ticketBytes.Length);
 			if (ticketBytes.Length != 0)
 			{
-				writer.Put(ticketBytes);
+				auth.Put(ticketBytes);
 			}
-			serverPeer = net.Connect(cfgHostIp.Value, cfgPort.Value, writer);
+			BeginKeyRequest(auth);
 			Logger.LogInfo((object)("Connecting to " + cfgHostIp.Value + ":" + cfgPort.Value + " (SteamID: " + steamId + ")"));
 		}
 		catch (Exception ex)
@@ -4048,6 +4127,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			net = null;
 		}
 		serverPeer = null;
+		ResetSecurity();
 		foreach (GhostBoat value in ghosts.Values)
 		{
 			value.Destroy();
@@ -4092,9 +4172,9 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				array = new byte[num4];
 				data.GetBytes(array, num4);
 			}
-			if (num != 14)
+			if (num != ProtocolVersion)
 			{
-				RejectWithReason(request, "Incompatible version (protocol P" + 14 + "). Update the mod.");
+				RejectWithReason(request, "Incompatible version (protocol P" + ProtocolVersion + "). Update the mod.");
 				return;
 			}
 			if (num2 <= 0 || num2 == myId || playerNames.ContainsKey(num2))
@@ -4138,6 +4218,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		{
 			Logger.LogInfo((object)"Connected to server!");
 			PushToast("Connected to server", ToastKind.Success);
+			rosterReceived = false;
 			SystemMessage("Connected. Press " + ((object)cfgChatKey.Value).ToString() + " to chat, /help for commands.");
 			string text = BuildBoatSignature();
 			if (!string.IsNullOrEmpty(text))
@@ -4159,7 +4240,6 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			if (playerNames.TryGetValue(num, out var value2))
 			{
 				SystemMessage(value2 + " left.");
-				PushToast(value2 + " left");
 			}
 			playerNames.Remove(num);
 			playerBoatPaths.Remove(num);
@@ -4193,6 +4273,11 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				{
 				}
 			}
+			// The server may still hold the old session for a few seconds: keep retrying
+			if (flag && reconnecting && (lastDisconnectReason.Contains("already connected") || lastDisconnectReason.Contains("already in progress")))
+			{
+				flag = false;
+			}
 			if (string.IsNullOrEmpty(lastDisconnectReason))
 			{
 				lastDisconnectReason = "Disconnected: " + info.Reason;
@@ -4222,6 +4307,15 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 	{
 		try
 		{
+			if (IsClient)
+			{
+				byte[] plain = secure?.Open(r.GetRemainingBytes());
+				if (plain == null)
+				{
+					return;
+				}
+				r.SetSource(plain);
+			}
 			byte b = r.GetByte();
 			switch (b)
 			{
@@ -4304,7 +4398,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 					bool num7 = !playerNames.ContainsKey(num4);
 					playerNames[num4] = text;
 					playerBoatPaths[num4] = text2;
-					if (num7)
+					if (num7 && (IsHost || rosterReceived))
 					{
 						SystemMessage(text + " joined.");
 					}
@@ -4330,7 +4424,6 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 					if (playerNames.TryGetValue(key, out var value))
 					{
 						SystemMessage(value + " left.");
-						PushToast(value + " left");
 					}
 					playerNames.Remove(key);
 					playerBoatPaths.Remove(key);
@@ -4344,6 +4437,11 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				}
 				goto default;
 			default:
+				if (b == 17 && IsClient)
+				{
+					OnBoatExtras(r);
+					break;
+				}
 				if (b == 16 && IsClient)
 				{
 					int num8 = r.GetByte();
@@ -4382,6 +4480,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				}
 				if (b == 7 && IsClient)
 				{
+					rosterReceived = true;
 					IsAdmin = r.GetBool();
 					connectedOnce = true;
 					reconnecting = false;
@@ -4425,7 +4524,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				writer.Reset();
 				writer.Put((byte)9);
 				writer.Put(cmd.Trim());
-				serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+				SecureSend(writer, DeliveryMethod.ReliableOrdered);
 			}
 		}
 	}
@@ -4470,11 +4569,15 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				{
 					writer.Reset();
 					writer.Put("SWMP_INFO");
-					writer.Put(14);
+					writer.Put(ProtocolVersion);
 					writer.Put(cfgName.Value + " (Host)");
 					writer.Put(net.ConnectedPeersCount + 1);
 					writer.Put(cfgMaxPlayers.Value);
 					net.SendUnconnectedMessage(writer, ep);
+				}
+				else if (text == "SWMP_KEY" && IsClient)
+				{
+					OnServerKey(ep, r);
 				}
 				else if (text == "SWMP_INFO")
 				{
@@ -4488,6 +4591,45 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		}
 		catch
 		{
+		}
+	}
+
+	// Only pose, look or lanterns changed: send just those sections instead of the whole boat
+	private void SendBoatSig(string sig)
+	{
+		bool onlyExtras = lastSentBoatSig.Length > 0 && GhostBoat.StripAvatarSig(sig) == GhostBoat.StripAvatarSig(lastSentBoatSig);
+		lastSentBoatSig = sig;
+		playerBoatPaths[myId] = sig;
+		if (!onlyExtras)
+		{
+			SendPlayerMeta(myId, cfgName.Value, sig, LocalSteamId64);
+		}
+		else if (serverPeer != null)
+		{
+			writer.Reset();
+			writer.Put((byte)17);
+			writer.Put(GhostBoat.ExtraSig(sig));
+			SecureSend(writer, DeliveryMethod.ReliableOrdered);
+		}
+	}
+
+	private void OnBoatExtras(NetPacketReader r)
+	{
+		int id = r.GetInt();
+		string extras = r.GetString();
+		if (id == myId || !playerBoatPaths.TryGetValue(id, out var old))
+		{
+			return;
+		}
+		string sig = GhostBoat.StripAvatarSig(old);
+		if (extras.Length > 0)
+		{
+			sig = (sig.Length > 0) ? (sig + "|" + extras) : extras;
+		}
+		playerBoatPaths[id] = sig;
+		if (ghosts.TryGetValue(id, out var ghost))
+		{
+			ghost.UpdateMeta(null, sig);
 		}
 	}
 
@@ -4507,7 +4649,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			}
 			else if (serverPeer != null)
 			{
-				serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+				SecureSend(writer, DeliveryMethod.ReliableOrdered);
 			}
 		}
 	}
@@ -4582,9 +4724,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				string text = BuildBoatSignature();
 				if (!string.IsNullOrEmpty(text) && text != lastSentBoatSig)
 				{
-					lastSentBoatSig = text;
-					playerBoatPaths[myId] = text;
-					SendPlayerMeta(myId, cfgName.Value, text, LocalSteamId64);
+					SendBoatSig(text);
 				}
 			}
 			float num = myWater.Height(myBoatTransform.position);
@@ -4689,7 +4829,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			}
 			else if (serverPeer != null && serverPeer.ConnectionState == ConnectionState.Connected)
 			{
-				serverPeer.Send(writer, DeliveryMethod.Unreliable);
+				SecureSend(writer, DeliveryMethod.Unreliable);
 			}
 		}
 	}
@@ -5998,8 +6138,11 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		cfgRenderDistance = ((BaseUnityPlugin)this).Config.Bind<float>("MP", "RenderDistance", 6000f, "Maximum distance (meters) at which other players' boats are rendered");
 		cfgMaxLoadedBoats = ((BaseUnityPlugin)this).Config.Bind<int>("Performance", "MaxLoadedBoats", 24, "Maximum number of other players' boats loaded at the same time. The closest ones are loaded first; the rest are not built or drawn (0 = no limit)");
 		cfgNameTags = ((BaseUnityPlugin)this).Config.Bind<bool>("QoL", "ShowNameTags", false, "Show the player name and distance above other players' boats (off by default; can also be turned on in Settings)");
+		cfgGhostLamps = ((BaseUnityPlugin)this).Config.Bind<bool>("QoL", "GhostLanterns", true, "Show the light of lanterns on other players' boats (no shadows).");
+		GhostBoat.LampsEnabled = cfgGhostLamps.Value;
 		cfgNameTagDistance = ((BaseUnityPlugin)this).Config.Bind<float>("QoL", "NameTagDistance", 4000f, "Maximum distance (meters) at which name tags are shown");
 		cfgHideArchCounts = ((BaseUnityPlugin)this).Config.Bind<bool>("QoL", "HideArchipelagoCounts", false, "Hide how many players are in each archipelago (Players tab)");
+		cfgServerKeys = ((BaseUnityPlugin)this).Config.Bind<string>("Security", "ServerKeys", "", "Pinned server keys. Clear to trust a reinstalled server again.");
 		cfgAutoReconnect = ((BaseUnityPlugin)this).Config.Bind<bool>("QoL", "AutoReconnect", true, "Try to reconnect (up to 5 times) when the connection to the server drops");
 		cfgBlockSkip = ((BaseUnityPlugin)this).Config.Bind<bool>("MP", "ProtectWorldOnSleep", true, "While you sleep, sleep and your boat speed up only for you; the shared clock, wind and storms are restored afterwards and nothing of the shared world is sent");
 		cfgGhostRopes = ((BaseUnityPlugin)this).Config.Bind<bool>("MP", "GhostRopes", false, "Show ropes on other players' boats");
@@ -6028,6 +6171,9 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			Harmony harmonyInst = new Harmony("com.sailwindmmo.mod");
 			harmonyInst.PatchAll(typeof(NeedsDrainPatch));
 			harmonyInst.PatchAll(typeof(NoPausePatch));
+			harmonyInst.PatchAll(typeof(MenuClosePatch));
+			harmonyInst.PatchAll(typeof(MenuCursorPatch));
+			harmonyInst.PatchAll(typeof(MenuNeedsPatch));
 		}
 		catch (Exception ex)
 		{
@@ -6036,7 +6182,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		((BaseUnityPlugin)this).Config.Save();
 		InitMenuSystem();
 		AvatarInit();
-		Logger.LogInfo((object)("Sailwind \"MMO\" 0.12.4 loaded. Steam backend: " + steamBackendMode + " | SteamID64: " + LocalSteamId64));
+		Logger.LogInfo((object)("Sailwind \"MMO\" " + ModVersion + " loaded. Steam backend: " + steamBackendMode + " | SteamID64: " + LocalSteamId64));
 	}
 
 	private static bool EnsureNativeSteamLoaded()
@@ -6048,12 +6194,22 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		try
 		{
 			string directoryName = Path.GetDirectoryName(Application.dataPath);
-			string[] array = new string[4]
+			// Mod managers install the mod outside the game folder, so also look next to the mod itself
+			string modFolder = "";
+			try
+			{
+				modFolder = Path.GetDirectoryName(typeof(MPPlugin).Assembly.Location);
+			}
+			catch
+			{
+			}
+			string[] array = new string[5]
 			{
 				Path.Combine(directoryName, "steam_api64.dll"),
 				Path.Combine(Application.dataPath, "Plugins", "x86_64", "steam_api64.dll"),
 				Path.Combine(Application.dataPath, "Plugins", "steam_api64.dll"),
-				Path.Combine(Application.dataPath, "Managed", "steam_api64.dll")
+				Path.Combine(Application.dataPath, "Managed", "steam_api64.dll"),
+				string.IsNullOrEmpty(modFolder) ? "" : Path.Combine(modFolder, "steam_api64.dll")
 			};
 			for (int i = 0; i < array.Length; i++)
 			{
@@ -6330,9 +6486,52 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		AvatarShutdown();
 	}
 
+	private bool sleepEffectsPending;
+
+	private float sleepEffectsRestoreAt;
+
+	// The game only brings back item outlines and normal sound if its sleep screen is visible at the
+	// moment of waking up. Online the game menu does not pause, so it can be hidden right then.
+	private void SleepEffectsGuard()
+	{
+		if (GameState.sleeping || GameState.recovering)
+		{
+			sleepEffectsPending = true;
+			sleepEffectsRestoreAt = 0f;
+			return;
+		}
+		if (!sleepEffectsPending)
+		{
+			return;
+		}
+		if (sleepEffectsRestoreAt <= 0f)
+		{
+			sleepEffectsRestoreAt = Time.unscaledTime + 0.5f;
+			return;
+		}
+		if (Time.unscaledTime < sleepEffectsRestoreAt)
+		{
+			return;
+		}
+		sleepEffectsPending = false;
+		try
+		{
+			SleepUI sleepUI = Object.FindObjectOfType<SleepUI>();
+			if ((Object)(object)sleepUI != (Object)null)
+			{
+				AccessTools.Method(typeof(SleepUI), "SetOutlineAndSounds").Invoke(sleepUI, new object[1] { true });
+			}
+		}
+		catch (Exception ex)
+		{
+			Logger.LogWarning((object)("Restore after sleep: " + ex.Message));
+		}
+	}
+
 	private void Update()
 	{
 		PollPingNet();
+		SleepEffectsGuard();
 		OceanTimeSync();
 		StatusLog();
 		if (!IsSaveLoaded())
@@ -6345,6 +6544,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			{
 				StopNet();
 			}
+			CancelReconnect();
 			return;
 		}
 		if (Input.GetKeyDown((KeyCode)290))
@@ -6358,27 +6558,17 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		if (Input.GetKeyDown((KeyCode)292))
 		{
 			DumpAll();
+			PushToast("Log saved: BepInEx/SailwindMP_dump.txt", ToastKind.Success);
 		}
 		if (Input.GetKeyDown((KeyCode)291))
 		{
 			WeatherDump();
 		}
-		if (Input.GetKeyDown((KeyCode)293))
+		if (Input.GetKeyDown((KeyCode)289))
 		{
 			DumpNpcs();
 		}
 		AvatarPreviewTick();
-		if (net == null)
-		{
-			return;
-		}
-		net.PollEvents();
-		if (pendingStop)
-		{
-			pendingStop = false;
-			StopNet();
-			return;
-		}
 		if (reconnectAt > 0f && !IsHost && !IsClient && Time.unscaledTime >= reconnectAt)
 		{
 			reconnectAt = 0f;
@@ -6387,6 +6577,14 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		}
 		if (net == null)
 		{
+			return;
+		}
+		net.PollEvents();
+		KeyRequestTick();
+		if (pendingStop)
+		{
+			pendingStop = false;
+			StopNet();
 			return;
 		}
 		TrackPlayerAndBoat();
@@ -6526,7 +6724,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		writer.Reset();
 		writer.Put((byte)13);
 		writer.Put(text);
-		serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+		SecureSend(writer, DeliveryMethod.ReliableOrdered);
 		Logger.LogInfo((object)("Region -> " + text));
 	}
 
@@ -6585,7 +6783,8 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				{
 					serverEntry.Name = sname;
 				}
-				serverEntry.Status = ((proto == 14) ? "Online" : ("Versao P" + proto));
+				serverEntry.Protocol = proto;
+				serverEntry.Status = "Online";
 			}
 		}
 	}
@@ -6939,8 +7138,79 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				stringBuilder.Append(array[j]);
 			}
 		}
-		stringBuilder.Append(AvatarSigSuffix());
+		string suffix = AvatarSigSuffix();
+		string lamps = LampSigSection(myBoatTransform);
+		// The server drops a signature longer than 4096 characters, so lanterns are the first to be left out
+		if (stringBuilder.Length + lamps.Length + suffix.Length <= 4096)
+		{
+			stringBuilder.Append(lamps);
+		}
+		stringBuilder.Append(suffix);
 		return stringBuilder.ToString();
+	}
+
+	// Last position sent for each lantern, so a swinging lantern does not resend the boat all the time
+	private readonly Dictionary<int, Vector3> lampSentPos = new Dictionary<int, Vector3>();
+
+	private const int MaxSentLamps = 6;
+
+	private string LampSigSection(Transform boat)
+	{
+		try
+		{
+			List<ShipItemLight> lit = new List<ShipItemLight>();
+			foreach (ShipItemLight item in Object.FindObjectsOfType<ShipItemLight>())
+			{
+				if ((Object)(object)item == (Object)null || !F<bool>(item, "on"))
+				{
+					continue;
+				}
+				Transform itemBoat = F<Transform>(item, "currentActualBoat");
+				if ((Object)(object)itemBoat != (Object)null && (itemBoat.IsChildOf(boat) || boat.IsChildOf(itemBoat)))
+				{
+					lit.Add(item);
+				}
+			}
+			if (lit.Count == 0)
+			{
+				return "";
+			}
+			lit.Sort((ShipItemLight a, ShipItemLight b) => ((Object)a).GetInstanceID().CompareTo(((Object)b).GetInstanceID()));
+			CultureInfo inv = CultureInfo.InvariantCulture;
+			StringBuilder sb = new StringBuilder("|LAMPS:");
+			int count = 0;
+			foreach (ShipItemLight item in lit)
+			{
+				Light light = F<Light>(item, "light");
+				if ((Object)(object)light == (Object)null)
+				{
+					continue;
+				}
+				int key = ((Object)item).GetInstanceID();
+				Vector3 local = boat.InverseTransformPoint(((Component)light).transform.position);
+				if (!lampSentPos.TryGetValue(key, out var sent) || (local - sent).sqrMagnitude > 0.36f)
+				{
+					sent = local;
+					lampSentPos[key] = sent;
+				}
+				sb.Append(sent.x.ToString("0.0", inv)).Append(',')
+					.Append(sent.y.ToString("0.0", inv)).Append(',')
+					.Append(sent.z.ToString("0.0", inv)).Append(',')
+					.Append(light.range.ToString("0", inv)).Append(',')
+					.Append((Mathf.Round(light.intensity * 2f) / 2f).ToString("0.0", inv)).Append(',')
+					.Append(ColorUtility.ToHtmlStringRGB(light.color)).Append(';');
+				if (++count >= MaxSentLamps)
+				{
+					break;
+				}
+			}
+			return (count > 0) ? sb.ToString() : "";
+		}
+		catch (Exception ex)
+		{
+			Logger.LogWarning((object)("Lantern sync failed: " + ex.Message));
+			return "";
+		}
 	}
 
 	internal static string StripLeadingId(string name)
@@ -7555,7 +7825,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			}
 			else if (serverPeer != null && serverPeer.ConnectionState == ConnectionState.Connected)
 			{
-				serverPeer.Send(writer, DeliveryMethod.Unreliable);
+				SecureSend(writer, DeliveryMethod.Unreliable);
 			}
 		}
 	}
@@ -7590,7 +7860,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		}
 		else if (serverPeer != null && serverPeer.ConnectionState == ConnectionState.Connected)
 		{
-			serverPeer.Send(writer, DeliveryMethod.Unreliable);
+			SecureSend(writer, DeliveryMethod.Unreliable);
 		}
 	}
 
@@ -7863,7 +8133,9 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 			if (!((Object)(object)array[i] == (Object)null))
 			{
 				Transform transform = ((Component)array[i]).transform;
-				transform.position = Vector3.Lerp(transform.position, stormTargets[i], num6);
+				Vector3 gap = stormTargets[i] - transform.position;
+				gap.y = 0f;
+				transform.position = ((gap.sqrMagnitude > 9000000f) ? stormTargets[i] : Vector3.Lerp(transform.position, stormTargets[i], num6));
 			}
 		}
 	}
@@ -7890,7 +8162,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		try
 		{
 			StringBuilder stringBuilder = new StringBuilder();
-			stringBuilder.AppendLine("=== Sailwind \"MMO\" dump " + DateTime.Now.ToString("s") + " (v0.12.4, P" + 14 + ") ===");
+			stringBuilder.AppendLine("=== Sailwind \"MMO\" dump " + DateTime.Now.ToString("s") + " (v" + ModVersion + ", P" + ProtocolVersion + ") ===");
 			stringBuilder.AppendLine("Host=" + IsHost + " Client=" + IsClient + " WorldAuthority=" + IsWorldAuthority + " Admin=" + IsAdmin);
 			stringBuilder.AppendLine("Steam: " + steamBackendMode + " id=" + LocalSteamId64);
 			stringBuilder.AppendLine("Server: " + ((IsClient && serverPeer != null) ? (serverPeer.EndPoint.ToString() + " rtt=" + serverPeer.Ping * 2 + "ms") : "none") + " Region=" + GetLocalPlayerArchipelago() + " Ghosts=" + ghosts.Count);
@@ -7943,6 +8215,7 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 				stringBuilder.AppendLine(value.DebugInfo());
 				stringBuilder.AppendLine("    sig: " + value.BoatSig);
 			}
+			DumpCameras(stringBuilder);
 			if ((Object)(object)myBoatTransform != (Object)null)
 			{
 				stringBuilder.AppendLine("\n--- My boat hierarchy ---");
@@ -7955,6 +8228,31 @@ public class MPPlugin : BaseUnityPlugin, INetEventListener
 		catch (Exception ex)
 		{
 			Logger.LogError((object)("DumpAll: " + ex));
+		}
+	}
+
+	// Used to diagnose the game menu (press F11 with the menu open)
+	private static void DumpCameras(StringBuilder sb)
+	{
+		sb.AppendLine("\n--- Cameras ---");
+		Camera main = Camera.main;
+		sb.AppendLine("thirdPerson=" + BoatCamera.on + " vr=" + Settings.VRLookEnabled + " menuFollow=" + MenuFollow.IsOpen + " timeScale=" + Time.timeScale);
+		foreach (Camera cam in Camera.allCameras)
+		{
+			Transform t = ((Component)cam).transform;
+			string path = ((Object)t).name;
+			for (Transform p = t.parent; (Object)(object)p != (Object)null; p = p.parent)
+			{
+				path = ((Object)p).name + "/" + path;
+			}
+			Vector3 fromMain = ((Object)(object)main != (Object)null) ? ((Component)main).transform.InverseTransformPoint(t.position) : Vector3.zero;
+			sb.AppendLine((((Object)(object)cam == (Object)(object)main) ? "* " : "  ") + path + " fromMain=" + fromMain.ToString("F3") + " euler=" + t.eulerAngles.ToString("F1") + " fov=" + cam.fieldOfView.ToString("0.#") + " depth=" + cam.depth + " mask=0x" + cam.cullingMask.ToString("X"));
+		}
+		StartMenu menu = Object.FindObjectOfType<StartMenu>();
+		if ((Object)(object)menu != (Object)null && (Object)(object)main != (Object)null)
+		{
+			Transform m = ((Component)menu).transform;
+			sb.AppendLine("menu layer=" + ((Component)menu).gameObject.layer + " fromMain=" + ((Component)main).transform.InverseTransformPoint(m.position).ToString("F3") + " parent=" + (((Object)(object)m.parent != (Object)null) ? ((Object)m.parent).name : "-"));
 		}
 	}
 
@@ -8084,6 +8382,50 @@ internal static class NoPausePatch
 	}
 }
 
+// Online, time keeps running while the menu is open, so the player may fall asleep or wake up
+// behind it. Closing it must keep the current state, not the one from when it was opened.
+[HarmonyPatch(typeof(StartMenu), "SettingsToGame")]
+internal static class MenuClosePatch
+{
+	private static void Prefix(StartMenu __instance)
+	{
+		if (!(MPPlugin.IsClient || MPPlugin.IsHost))
+		{
+			return;
+		}
+		AccessTools.Field(typeof(StartMenu), "unpausedTimescale").SetValue(__instance, Time.timeScale);
+		if (!GameState.sleeping && !GameState.inBed)
+		{
+			AccessTools.Field(typeof(StartMenu), "unpausedLookEnabled").SetValue(__instance, true);
+		}
+	}
+}
+
+// The mouse cursor tests the menu buttons during LateUpdate. Put the menu where it will be drawn
+// before that test, otherwise on a moving boat the click lands beside the button.
+[HarmonyPatch(typeof(MouseButtonPointer), "DoRaycast")]
+internal static class MenuCursorPatch
+{
+	private static void Prefix()
+	{
+		if (MenuFollow.IsOpen)
+		{
+			MenuFollow.ApplyForCursor();
+			Physics.SyncTransforms();
+		}
+	}
+}
+
+// 7: the game menu used to pause food, water and sleep. Online time keeps running, but they still stop.
+[HarmonyPatch(typeof(PlayerNeeds), "LateUpdate")]
+internal static class MenuNeedsPatch
+{
+	private static bool Prefix()
+	{
+		return !((MPPlugin.IsClient || MPPlugin.IsHost) && MenuFollow.IsOpen && !GameState.sleeping);
+	}
+}
+
 // The game places its menu in the world once, when it opens. Without the pause the boat sails away
 // from it, so while online the menu keeps the same position relative to the player.
 internal static class MenuFollow
@@ -8108,7 +8450,15 @@ internal static class MenuFollow
 			return;
 		}
 		Transform transform = ((Component)main).transform;
-		Transform val = (((Object)(object)transform.parent != (Object)null) ? transform.parent : transform);
+		// Flat screen: the menu is drawn only by the UI camera, a separate object that can trail the main one in
+		// third person, so follow the UI camera. VR: follow the body, so turning the head still works
+		MouseButtonPointer pointer = MouseButtonPointer.instance;
+		Camera ui = (Object)(object)pointer == (Object)null ? null : (AccessTools.Field(typeof(MouseButtonPointer), "uiCam").GetValue(pointer) as Camera);
+		Transform val = (Object)(object)ui != (Object)null ? ((Component)ui).transform : transform;
+		if (Settings.VRLookEnabled)
+		{
+			val = (Object)(object)transform.parent != (Object)null ? transform.parent : transform;
+		}
 		Transform transform2 = ((Component)startMenu).transform;
 		if (val.IsChildOf(transform2))
 		{
@@ -8132,9 +8482,52 @@ internal static class MenuFollow
 		}
 	}
 
+	public static bool IsOpen => (Object)(object)menu != (Object)null;
+
+	// The menu has a single position for every camera, so the mouse test and the drawing see it in the same place
 	private static void Follow(Camera cam)
 	{
-		if ((Object)(object)menu == (Object)null || (Object)(object)cam != (Object)(object)Camera.main)
+		Apply();
+		BlockWalking();
+	}
+
+	// Without the pause WASD would still walk the player around behind the menu
+	private static bool walkingBlocked;
+
+	private static void BlockWalking()
+	{
+		Behaviour walker = AccessTools.Field(typeof(Refs), "ovrController").GetValue(null) as Behaviour;
+		if ((Object)(object)walker == (Object)null)
+		{
+			return;
+		}
+		if ((Object)(object)menu != (Object)null && (MPPlugin.IsClient || MPPlugin.IsHost))
+		{
+			if (walker.enabled)
+			{
+				walker.enabled = false;
+				walkingBlocked = true;
+			}
+		}
+		else if (walkingBlocked)
+		{
+			walkingBlocked = false;
+			// Sleeping and beds manage this themselves
+			if (!GameState.sleeping && !GameState.inBed)
+			{
+				walker.enabled = true;
+			}
+		}
+	}
+
+	public static void ApplyForCursor()
+	{
+		Apply();
+	}
+
+	private static void Apply()
+	{
+		if ((Object)(object)menu == (Object)null)
 		{
 			return;
 		}

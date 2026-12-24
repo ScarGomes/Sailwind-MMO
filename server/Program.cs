@@ -1,3 +1,7 @@
+using System.Threading.Tasks;
+using System.Text.Json;
+using System.Security.Cryptography;
+using System.Net.Http;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -31,11 +35,12 @@ internal class Program
 		public long Deadline;
 	}
 
-	private const int ProtocolVersion = 14;
+	private const int ProtocolVersion = 16;
 
 	private static string ServerName = "Sailwind \"MMO\" Server";
 
 	private static int Port = 7777;
+	private static int SteamQueryPort = 27016;
 
 	private static int MaxPlayers = 64;
 
@@ -236,7 +241,7 @@ internal class Program
 			{
 				Console.WriteLine("[steam] " + value.Name + " is playing a family-shared copy (owner " + ownerId + ")");
 			}
-			AcceptPlayer(NetRef, value.Req, value.Id, value.Name, value.BoatSig, steamId);
+			AcceptWithSteamName(NetRef, value.Req, value.Id, value.Name, value.BoatSig, steamId);
 		}
 	}
 
@@ -303,6 +308,98 @@ internal class Program
 		return false;
 	}
 
+	private static readonly RSACryptoServiceProvider ServerKey = LoadServerKey();
+
+	private static readonly ConditionalWeakTable<ConnectionRequest, SecureChannel> RequestChannels = new ConditionalWeakTable<ConnectionRequest, SecureChannel>();
+
+	private static readonly Dictionary<NetPeer, SecureChannel> Channels = new Dictionary<NetPeer, SecureChannel>();
+
+	private static readonly ConcurrentQueue<Action> SteamNameResults = new ConcurrentQueue<Action>();
+
+	private static readonly HashSet<ulong> ResolvingNames = new HashSet<ulong>();
+
+	private static readonly HttpClient SteamWeb = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+
+	private static string SteamWebApiKey = "";
+
+	// Keep server_key.xml private and keep it across updates: clients remember it
+	private static RSACryptoServiceProvider LoadServerKey()
+	{
+		RSACryptoServiceProvider rsa = new RSACryptoServiceProvider(2048);
+		if (File.Exists(Path.Combine(AppContext.BaseDirectory, "server_key.xml")))
+		{
+			rsa.FromXmlString(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "server_key.xml")));
+		}
+		else
+		{
+			File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "server_key.xml"), rsa.ToXmlString(true));
+		}
+		return rsa;
+	}
+
+	internal static void Send(NetPeer peer, NetDataWriter w, DeliveryMethod method)
+	{
+		if (Channels.TryGetValue(peer, out var channel))
+		{
+			peer.Send(channel.Seal(w.CopyData(), method != DeliveryMethod.Unreliable), method);
+		}
+	}
+
+	private static void SendAll(NetDataWriter w, DeliveryMethod method, NetPeer except = null)
+	{
+		foreach (NetPeer peer in Channels.Keys)
+		{
+			if (peer != except && peer.ConnectionState == ConnectionState.Connected)
+			{
+				Send(peer, w, method);
+			}
+		}
+	}
+
+	private static bool OpenRequest(ConnectionRequest req)
+	{
+		byte[] secret = ServerKey.Decrypt(req.Data.GetBytesWithLength(), true);
+		SecureChannel channel = new SecureChannel(secret, true);
+		byte[] plain = channel.Open(req.Data.GetRemainingBytes());
+		if (plain == null)
+		{
+			return false;
+		}
+		RequestChannels.AddOrUpdate(req, channel);
+		req.Data.SetSource(plain);
+		return true;
+	}
+
+	// With an API key the name comes from Steam, never from the client
+	private static void AcceptWithSteamName(NetManager net, ConnectionRequest req, int id, string name, string boatSig, ulong steamId)
+	{
+		if (SteamWebApiKey.Length == 0)
+		{
+			AcceptPlayer(net, req, id, name, boatSig, steamId);
+			return;
+		}
+		ResolvingNames.Add(steamId);
+		string url = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?key=" + Uri.EscapeDataString(SteamWebApiKey) + "&steamids=" + steamId;
+		Task.Run(async () =>
+		{
+			string official = "Marujo " + (steamId % 10000);
+			try
+			{
+				using JsonDocument json = JsonDocument.Parse(await SteamWeb.GetStringAsync(url));
+				official = json.RootElement.GetProperty("response").GetProperty("players")[0].GetProperty("personaname").GetString();
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine("[steam] Could not get the player name (" + ex.GetType().Name + ").");
+			}
+			SteamNameResults.Enqueue(() =>
+			{
+				ResolvingNames.Remove(steamId);
+				AcceptPlayer(net, req, id, official, boatSig, steamId);
+			});
+		});
+	}
+
 	private static void AcceptPlayer(NetManager net, ConnectionRequest req, int id, string name, string boatSig, ulong steamId)
 	{
 		try
@@ -328,13 +425,17 @@ internal class Program
 			NetPeer netPeer = req.Accept();
 			if (netPeer != null)
 			{
+				if (RequestChannels.TryGetValue(req, out var channel))
+				{
+					Channels[netPeer] = channel;
+				}
 				bool flag = steamId != 0 && AdminSteamIds.Contains(steamId);
 				PlayerSession playerSession = new PlayerSession
 				{
 					Peer = netPeer,
 					Id = id,
 					SteamId = steamId,
-					Name = (string.IsNullOrWhiteSpace(name) ? ("Marujo " + id) : name.Trim()),
+					Name = UniqueName(string.IsNullOrWhiteSpace(name) ? ("Marujo " + id) : SanitizeChat(name)),
 					BoatSig = (boatSig ?? ""),
 					IsAdmin = flag
 				};
@@ -353,7 +454,7 @@ internal class Program
 				Writer.Reset();
 				Writer.Put((byte)7);
 				Writer.Put(flag);
-				netPeer.Send(Writer, DeliveryMethod.ReliableOrdered);
+				Send(netPeer, Writer, DeliveryMethod.ReliableOrdered);
 				if (!ClockSeeded && WorldAuthorityPeerId == -1)
 				{
 					WorldAuthorityPeerId = netPeer.Id;
@@ -379,7 +480,7 @@ internal class Program
 		PublicList.StartRegistry();
 		if (RequireSteamAuth)
 		{
-			if (!SteamAuth.Init(out var error))
+			if (!SteamAuth.Init((ushort)Port, (ushort)SteamQueryPort, out var error))
 			{
 				Console.WriteLine("[steam] ERROR: " + error);
 				Console.WriteLine("[steam] Fix it (steam_api64.dll / libsteam_api.so must be next to the server) and start again.");
@@ -424,14 +525,24 @@ internal class Program
 			{
 				int num7 = req.Data.GetInt();
 				req.Data.GetString();
+				if (num7 != ProtocolVersion)
+				{
+					Reject(req, "Protocolo incompativel (esperado P" + ProtocolVersion + ").");
+					return;
+				}
+				if (!OpenRequest(req))
+				{
+					Reject(req, "Pacote de conexao invalido.");
+					return;
+				}
 				int num8 = req.Data.GetInt();
 				string text = req.Data.GetString();
 				string boatSig = req.Data.GetString();
 				ulong num9 = ((req.Data.AvailableBytes >= 8) ? req.Data.GetULong() : 0);
 				ushort num10 = (ushort)((req.Data.AvailableBytes >= 2) ? req.Data.GetUShort() : 0);
-				if (num7 != 14)
+				if (num7 != ProtocolVersion)
 				{
-					Reject(req, "Protocolo incompativel (esperado P" + 14 + ").");
+					Reject(req, "Protocolo incompativel (esperado P" + ProtocolVersion + ").");
 				}
 				else if (num9 < 76561197960265728L || num9 > 76561199999999999L || num10 < 16)
 				{
@@ -467,7 +578,7 @@ internal class Program
 										return;
 									}
 								}
-								if (PendingAuth.ContainsKey(num9))
+								if (PendingAuth.ContainsKey(num9) || ResolvingNames.Contains(num9))
 								{
 									Reject(req, "Authentication already in progress. Try again.");
 								}
@@ -530,6 +641,7 @@ internal class Program
 			if (SessionsByPeer.TryGetValue(peer.Id, out var value))
 			{
 				SessionsByPeer.Remove(peer.Id);
+				Channels.Remove(peer);
 				SessionsById.Remove(value.Id);
 				SteamAuth.End(value.SteamId);
 				ChatTimes.Remove(value.Id);
@@ -550,7 +662,7 @@ internal class Program
 				Writer.Reset();
 				Writer.Put((byte)5);
 				Writer.Put(value.Id);
-				net.SendToAll(Writer, DeliveryMethod.ReliableOrdered);
+				SendAll(Writer, DeliveryMethod.ReliableOrdered);
 				if (WorldAuthorityPeerId == peer.Id)
 				{
 					WorldAuthorityPeerId = -1;
@@ -600,6 +712,12 @@ internal class Program
 			cntInBytes += r.RawDataSize - r.UserDataOffset + 28;
 			try
 			{
+				byte[] plain = Channels.TryGetValue(peer, out var secure) ? secure.Open(r.GetRemainingBytes()) : null;
+				if (plain == null)
+				{
+					return;
+				}
+				r.SetSource(plain);
 				byte b = r.GetByte();
 				switch (b)
 				{
@@ -695,7 +813,7 @@ internal class Program
 										Writer.Put(r.RawData, position, r.RawDataSize - position);
 										flag4 = true;
 									}
-									playerSession.Peer.Send(Writer, DeliveryMethod.Unreliable);
+									Send(playerSession.Peer, Writer, DeliveryMethod.Unreliable);
 									statFwdPackets++;
 									cntOutPkts++;
 									cntOutBytes += Writer.Length + 28;
@@ -760,7 +878,7 @@ internal class Program
 								PlayerSession playerSession2 = Players[j];
 								if (playerSession2 != value && !(playerSession2.Region != value.Region))
 								{
-									playerSession2.Peer.Send(Writer, DeliveryMethod.Unreliable);
+									Send(playerSession2.Peer, Writer, DeliveryMethod.Unreliable);
 								}
 							}
 						}
@@ -773,21 +891,15 @@ internal class Program
 				case 4:
 				{
 					r.GetInt();
-					string text2 = r.GetString();
+					r.GetString(); // name: fixed at join, later changes are ignored
 					string text3 = r.GetString();
-					if (text2 != null && text2.Length > 32)
-					{
-						text2 = text2.Substring(0, 32);
-					}
 					if (text3 != null && text3.Length > 4096)
 					{
 						text3 = "";
 					}
-					string text4 = (string.IsNullOrWhiteSpace(text2) ? value.Name : text2.Trim());
 					string text5 = text3 ?? "";
-					if (!(text4 == value.Name) || !(text5 == value.BoatSig))
+					if (text5 != value.BoatSig)
 					{
-						value.Name = text4;
 						value.BoatSig = text5;
 						long tickCount3 = Environment.TickCount64;
 						if (tickCount3 - value.LastMetaMs < 250)
@@ -801,6 +913,29 @@ internal class Program
 							BroadcastMeta(net, value, peer);
 						}
 					}
+					break;
+				}
+				case 17:
+				{
+					string extras = r.GetString() ?? "";
+					string merged = MergeExtras(value.BoatSig, extras);
+					if (merged.Length > 4096 || merged == value.BoatSig)
+					{
+						break;
+					}
+					value.BoatSig = merged;
+					long now = Environment.TickCount64;
+					if (value.MetaPending || now - value.LastMetaMs < 250)
+					{
+						value.MetaPending = true;
+						break;
+					}
+					value.LastMetaMs = now;
+					Writer.Reset();
+					Writer.Put((byte)17);
+					Writer.Put(value.Id);
+					Writer.Put(extras);
+					SendAll(Writer, DeliveryMethod.ReliableOrdered, peer);
 					break;
 				}
 				case 10:
@@ -819,7 +954,7 @@ internal class Program
 						Writer.Put(value.Id);
 						Writer.Put(text6);
 						Writer.Put(chatChannel);
-						net.SendToAll(Writer, DeliveryMethod.ReliableOrdered, peer);
+						SendAll(Writer, DeliveryMethod.ReliableOrdered, peer);
 						Console.WriteLine((chatChannel == 1 ? "[CHAT-LOCAL] " : "[CHAT] ") + value.Name + ": " + text6);
 					}
 					break;
@@ -841,11 +976,24 @@ internal class Program
 		{
 			try
 			{
-				if (r.AvailableBytes >= 6 && r.GetString() == "SWMP_QUERY")
+				if (r.AvailableBytes >= 6 && r.GetString() is string query && (query == "SWMP_QUERY" || query == "SWMP_KEY"))
 				{
+					if (query == "SWMP_KEY")
+					{
+						if (r.AvailableBytes >= 300)
+						{
+							RSAParameters key = ServerKey.ExportParameters(false);
+							Writer.Reset();
+							Writer.Put("SWMP_KEY");
+							Writer.PutBytesWithLength(key.Modulus);
+							Writer.PutBytesWithLength(key.Exponent);
+							net.SendUnconnectedMessage(Writer, ep);
+						}
+						return;
+					}
 					Writer.Reset();
 					Writer.Put("SWMP_INFO");
-					Writer.Put(14);
+					Writer.Put(ProtocolVersion);
 					Writer.Put((PublicList.Public && !string.IsNullOrWhiteSpace(PublicList.PublicName)) ? PublicList.PublicName.Trim() : ServerName);
 					Writer.Put(SessionsByPeer.Count);
 					Writer.Put(MaxPlayers);
@@ -864,7 +1012,7 @@ internal class Program
 		Console.WriteLine("================================================");
 		Console.WriteLine(" " + ServerName);
 		Console.WriteLine($" UDP port: {Port} | Max players: {MaxPlayers}");
-		Console.WriteLine($" Protocol: P{14} | Near: {NearDistance}m @20Hz | Mid: {MidIntervalMs}ms | Far >{FarRelayDistance}m: {FarIntervalMs}ms | Steam: " + (SteamAuth.Enabled ? "ownership validated" : "NOT validated"));
+		Console.WriteLine($" Protocol: P{ProtocolVersion} | Near: {NearDistance}m @20Hz | Mid: {MidIntervalMs}ms | Far >{FarRelayDistance}m: {FarIntervalMs}ms | Steam: " + (SteamAuth.Enabled ? "ownership validated" : "NOT validated"));
 		Console.WriteLine($" Registered admins: {AdminSteamIds.Count}");
 		Console.WriteLine(" Commands: /kick <name>, /ban <name>, /say <msg>, /stats, /reload");
 		Console.WriteLine("================================================");
@@ -884,6 +1032,10 @@ internal class Program
 		{
 			net.PollEvents();
 			SteamAuth.Pump();
+			while (SteamNameResults.TryDequeue(out var nameResult))
+			{
+				nameResult();
+			}
 			SweepPendingAuth();
 			Action result;
 			while (MainThreadQueue.TryDequeue(out result))
@@ -918,7 +1070,7 @@ internal class Program
 			if (tickCount - num5 >= 30000)
 			{
 				num5 = tickCount;
-				PublicList.Heartbeat(Port, ServerName, Players.Count, MaxPlayers, 14);
+				PublicList.Heartbeat(Port, ServerName, Players.Count, MaxPlayers, ProtocolVersion);
 			}
 			if (tickCount - num3 >= 2000)
 			{
@@ -959,7 +1111,7 @@ internal class Program
 			Writer.Put(num2);
 			Writer.Put(ClockTimescale);
 			Writer.Put((double)(now - ClockSeedMs) / 1000.0);
-			net.SendToAll(Writer, DeliveryMethod.Unreliable);
+			SendAll(Writer, DeliveryMethod.Unreliable);
 		}
 	}
 
@@ -1013,7 +1165,7 @@ internal class Program
 			}
 			else
 			{
-				SendSystemMsg(caller, "Player not found: " + text3);
+				SendSystemMsg(caller, "Player not found (or more than one match): " + text3);
 			}
 		}
 		else if (!TestCommands && (text.StartsWith("/newwind", StringComparison.OrdinalIgnoreCase) || text.StartsWith("/wind", StringComparison.OrdinalIgnoreCase) || text.StartsWith("/storm", StringComparison.OrdinalIgnoreCase) || text.StartsWith("/weather", StringComparison.OrdinalIgnoreCase)))
@@ -1081,7 +1233,7 @@ internal class Program
 			}
 			else
 			{
-				SendSystemMsg(caller, "Player not found: " + text4);
+				SendSystemMsg(caller, "Player not found (or more than one match): " + text4);
 			}
 		}
 		else if (text.StartsWith("/say ", StringComparison.OrdinalIgnoreCase))
@@ -1090,7 +1242,7 @@ internal class Program
 			Writer.Reset();
 			Writer.Put((byte)8);
 			Writer.Put(value);
-			net.SendToAll(Writer, DeliveryMethod.ReliableOrdered);
+			SendAll(Writer, DeliveryMethod.ReliableOrdered);
 		}
 		else if (text.Equals("/stats", StringComparison.OrdinalIgnoreCase))
 		{
@@ -1171,7 +1323,7 @@ internal class Program
 						Writer.Reset();
 						Writer.Put((byte)15);
 						Writer.Put(flag);
-						playerSession5.Peer.Send(Writer, DeliveryMethod.ReliableOrdered);
+						Send(playerSession5.Peer, Writer, DeliveryMethod.ReliableOrdered);
 					}
 				}
 			}
@@ -1295,7 +1447,7 @@ internal class Program
 				Writer.Put(Players[i].Id);
 				Writer.Put((ushort)Math.Min(Players[i].Peer.Ping * 2, 9999));
 			}
-			net.SendToAll(Writer, DeliveryMethod.Unreliable);
+			SendAll(Writer, DeliveryMethod.Unreliable);
 		}
 	}
 
@@ -1365,16 +1517,68 @@ internal class Program
 		return result;
 	}
 
+	// Exact name wins; a partial name only works when it matches a single player
 	private static PlayerSession FindSessionByName(string query)
 	{
+		PlayerSession partial = null;
+		int matches = 0;
 		foreach (PlayerSession value in SessionsByPeer.Values)
 		{
-			if (value.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+			if (value.Name.Equals(query, StringComparison.OrdinalIgnoreCase))
 			{
 				return value;
 			}
+			if (value.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+			{
+				partial = value;
+				matches++;
+			}
 		}
-		return null;
+		return (matches == 1) ? partial : null;
+	}
+
+	private static string UniqueName(string name)
+	{
+		name = name.Trim();
+		if (name.Length > 32)
+		{
+			name = name.Substring(0, 32);
+		}
+		if (name.Length == 0)
+		{
+			name = "Marujo";
+		}
+		string result = name;
+		for (int n = 2; Players.Exists(p => p.Name.Equals(result, StringComparison.OrdinalIgnoreCase)); n++)
+		{
+			result = name + " (" + n + ")";
+		}
+		return result;
+	}
+
+	private static string MergeExtras(string boatSig, string extras)
+	{
+		List<string> list = new List<string>();
+		foreach (string part in boatSig.Split('|'))
+		{
+			if (part.Length > 0 && !IsExtra(part))
+			{
+				list.Add(part);
+			}
+		}
+		foreach (string part in extras.Split('|'))
+		{
+			if (IsExtra(part))
+			{
+				list.Add(part);
+			}
+		}
+		return string.Join("|", list);
+	}
+
+	private static bool IsExtra(string part)
+	{
+		return part.StartsWith("LOOK:") || part.StartsWith("POSE:") || part.StartsWith("LAMPS:");
 	}
 
 	private static void SendSystemMsg(PlayerSession target, string msg)
@@ -1385,7 +1589,7 @@ internal class Program
 			Writer.Reset();
 			Writer.Put((byte)8);
 			Writer.Put(msg);
-			target.Peer.Send(Writer, DeliveryMethod.ReliableOrdered);
+			Send(target.Peer, Writer, DeliveryMethod.ReliableOrdered);
 		}
 	}
 
@@ -1401,7 +1605,7 @@ internal class Program
 				Writer.Put(value.Name);
 				Writer.Put(value.BoatSig);
 				Writer.Put(value.SteamId);
-				target.Peer.Send(Writer, DeliveryMethod.ReliableOrdered);
+				Send(target.Peer, Writer, DeliveryMethod.ReliableOrdered);
 			}
 		}
 	}
@@ -1414,7 +1618,7 @@ internal class Program
 		Writer.Put(source.Name);
 		Writer.Put(source.BoatSig);
 		Writer.Put(source.SteamId);
-		net.SendToAll(Writer, DeliveryMethod.ReliableOrdered, except);
+		SendAll(Writer, DeliveryMethod.ReliableOrdered, except);
 	}
 
 	private static void SendWorldAuth(NetPeer peer, bool isAuth)
@@ -1422,7 +1626,7 @@ internal class Program
 		Writer.Reset();
 		Writer.Put((byte)6);
 		Writer.Put(isAuth);
-		peer.Send(Writer, DeliveryMethod.ReliableOrdered);
+		Send(peer, Writer, DeliveryMethod.ReliableOrdered);
 	}
 
 	private static void Reject(ConnectionRequest req, string reason)
@@ -1446,7 +1650,7 @@ internal class Program
 		{
 			File.WriteAllLines(path, new string[]
 			{
-				"# Sailwind \"MMO\" dedicated server configuration", "ServerName=Sailwind \"MMO\" Server", "Port=7777", "MaxPlayers=64", "FarRelayDistance=8000", "# Near (up to NearDistance): 20 Hz. Mid: one packet every MidIntervalMs. Far (> FarRelayDistance): one every FarIntervalMs", "NearDistance=2500", "MidIntervalMs=100", "FarIntervalMs=250", "# Prints statistics (bandwidth, CPU, memory) every N seconds. 0 = off (use /stats)",
+				"# Sailwind \"MMO\" dedicated server configuration", "ServerName=Sailwind \"MMO\" Server", "Port=7777", "SteamQueryPort=27016", "# Free key from steamcommunity.com/dev/apikey: player names then come from Steam", "SteamWebApiKey=", "MaxPlayers=64", "FarRelayDistance=8000", "# Near (up to NearDistance): 20 Hz. Mid: one packet every MidIntervalMs. Far (> FarRelayDistance): one every FarIntervalMs", "NearDistance=2500", "MidIntervalMs=100", "FarIntervalMs=250", "# Prints statistics (bandwidth, CPU, memory) every N seconds. 0 = off (use /stats)",
 				"StatsIntervalSec=0", "# SteamID64 of the admins, comma separated (e.g. Admins=76561198000000000,76561198111111111)", "Admins=", "# Welcome message sent to each player when they join (empty = off). Use \\n for a new line. Placeholders: {name} {server} {players} {max}", "# Admin weather test commands (/newwind /wind /storm /weather). Keep false on a real server", "TestCommands=false", "WelcomeEnabled=true", "WelcomeMessage=", "# Public server list: Public=true makes this server appear in the list inside the game", "Public=false",
 				"PublicName=", "# Address of the registry that keeps the list (https://sailwindmmo.duckdns.org/register)", "RegistryUrl=", "# true = THIS server also hosts the list (TCP port RegistryPort must be open). PublicHost = this server's public IP/domain", "RunRegistry=false", "RegistryPort=7778", "PublicHost="
 			});
@@ -1485,6 +1689,14 @@ internal class Program
 			else if (text2.Equals("Port", StringComparison.OrdinalIgnoreCase) && int.TryParse(text3, out result))
 			{
 				Port = result;
+			}
+			else if (text2.Equals("SteamQueryPort", StringComparison.OrdinalIgnoreCase) && int.TryParse(text3, out var queryPort))
+			{
+				SteamQueryPort = Math.Clamp(queryPort, 1, 65535);
+			}
+			else if (text2.Equals("SteamWebApiKey", StringComparison.OrdinalIgnoreCase))
+			{
+				SteamWebApiKey = text3.Trim();
 			}
 			else if (text2.Equals("MaxPlayers", StringComparison.OrdinalIgnoreCase) && int.TryParse(text3, out result2))
 			{

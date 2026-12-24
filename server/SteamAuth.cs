@@ -23,7 +23,7 @@ internal static class SteamAuth
 
 	private static bool selfTested;
 
-	public static bool Init(out string error)
+	public static bool Init(ushort gamePort, ushort queryPort, out string error)
 	{
 		error = null;
 		try
@@ -31,7 +31,7 @@ internal static class SteamAuth
 			File.WriteAllText(Path.Combine(Environment.CurrentDirectory, "steam_appid.txt"), 1764530u.ToString());
 			Environment.SetEnvironmentVariable("SteamAppId", 1764530u.ToString());
 			Environment.SetEnvironmentVariable("SteamGameId", 1764530u.ToString());
-			if (!GameServer.Init(0u, 7777, 27016, EServerMode.eServerModeAuthentication, "1.0.0.0"))
+			if (!GameServer.Init(0u, gamePort, queryPort, EServerMode.eServerModeAuthentication, "1.0.0.0"))
 			{
 				error = "GameServer.Init returned false (Steam could not start the game server interface).";
 				return false;

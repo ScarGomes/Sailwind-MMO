@@ -354,7 +354,7 @@ internal static class WeatherSim
 				PlayerSession playerSession = players[l];
 				if (playerSession.Region == item && playerSession.Peer != null && playerSession.Peer.ConnectionState == ConnectionState.Connected)
 				{
-					playerSession.Peer.Send(w, DeliveryMethod.Unreliable);
+					Program.Send(playerSession.Peer, w, DeliveryMethod.Unreliable);
 				}
 			}
 		}

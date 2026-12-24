@@ -388,6 +388,7 @@ public class GhostBoat
 		Name = (string.IsNullOrEmpty(name) ? ("Player " + id) : name);
 		BoatSig = boatSig ?? "";
 		AvatarParseSig(BoatSig);
+		ParseLamps(BoatSig);
 		root = new GameObject("SailwindMP_Ghost_" + id);
 		Object.DontDestroyOnLoad((Object)(object)root);
 		BuildAvatar();
@@ -404,6 +405,7 @@ public class GhostBoat
 		AvatarParseSig(text);
 		bool num = StripAvatarSig(text) != StripAvatarSig(BoatSig);
 		BoatSig = text;
+		ParseLamps(text);
 		if (num)
 		{
 			modelDirty = true;
@@ -569,6 +571,7 @@ public class GhostBoat
 				{
 					Object.Destroy((Object)(object)boatVisual);
 					boatVisual = null;
+					ReleasePaint();
 					sailSlots.Clear();
 					rudderTransform = null;
 					wheelTransform = null;
@@ -888,14 +891,48 @@ public class GhostBoat
 		}
 		val = root.transform.position - myLocalPos;
 		bool flag3 = val.sqrMagnitude < 22500f;
+		UpdateLamps(val.magnitude);
 		Vector3 val2 = Vector3.zero;
 		if (flag2 && flag3)
 		{
 			val2 = Wind.currentWind - boatVelocity;
 		}
+		if (flag2)
+		{
+			foreach (FlagSlot flagSlot in flags)
+			{
+				Cloth cloth = flagSlot.Cloth;
+				if ((Object)(object)cloth == (Object)null)
+				{
+					continue;
+				}
+				if (cloth.enabled != flag3)
+				{
+					cloth.enabled = flag3;
+					if (flag3)
+					{
+						cloth.ClearTransformMotion();
+					}
+				}
+				if (flag3)
+				{
+					cloth.externalAcceleration = val2 * flagSlot.Multiplier;
+				}
+			}
+		}
 		for (int j = 0; j < sailSlots.Count; j++)
 		{
 			SailSlot sailSlot = sailSlots[j];
+			if (clothReset && j == 0)
+			{
+				foreach (FlagSlot flagSlot in flags)
+				{
+					if ((Object)(object)flagSlot.Cloth != (Object)null && flagSlot.Cloth.enabled)
+					{
+						flagSlot.Cloth.ClearTransformMotion();
+					}
+				}
+			}
 			if ((Object)(object)sailSlot.T == (Object)null || !sailSlot.GotState)
 			{
 				continue;
@@ -971,6 +1008,20 @@ public class GhostBoat
 		avatarRoot.SetActive(false);
 	}
 
+	private readonly List<Material> paintMaterials = new List<Material>();
+
+	private void ReleasePaint()
+	{
+		foreach (Material material in paintMaterials)
+		{
+			if ((Object)(object)material != (Object)null)
+			{
+				Object.Destroy((Object)(object)material);
+			}
+		}
+		paintMaterials.Clear();
+	}
+
 	private void BuildBoatModel()
 	{
 		if ((Object)(object)boatVisual != (Object)null)
@@ -978,7 +1029,9 @@ public class GhostBoat
 			Object.Destroy((Object)(object)boatVisual);
 			boatVisual = null;
 		}
+		ReleasePaint();
 		sailSlots.Clear();
+		flags.Clear();
 		rudderTransform = null;
 		wheelTransform = null;
 		hasLocalHull = false;
@@ -1016,6 +1069,7 @@ public class GhostBoat
 		}
 		CloneNode(val, boatVisual.transform, noRenderers: false, hashSet);
 		CloneClipMasks(val, boatVisual.transform);
+		CloneFlags(val, boatVisual.transform);
 		ApplyParts(boatVisual, parsedSig, val);
 		ApplyPaint(boatVisual, parsedSig, val);
 		AttachSails(boatVisual, parsedSig);
@@ -1269,6 +1323,264 @@ public class GhostBoat
 		catch (Exception ex)
 		{
 			Debug.LogWarning((object)("Sailwind \"MMO\": ghost clip mask failed: " + ex.Message));
+		}
+	}
+
+	// ---- Lanterns: a shadowless light up close, only a small glow further away ----
+
+	public static bool LampsEnabled = true;
+
+	private const float LampLightRange = 100f;
+
+	private const int MaxLightsPerBoat = 2;
+
+	private const int MaxLightsTotal = 8;
+
+	private static int lampFrame = -1;
+
+	private static int lampLightsThisFrame;
+
+	private class Lamp
+	{
+		public Vector3 Pos;
+
+		public float Range;
+
+		public float Intensity;
+
+		public Color Color;
+
+		public Light Light;
+
+		public Transform Dot;
+	}
+
+	private readonly List<Lamp> lamps = new List<Lamp>();
+
+	private string lampSection = "";
+
+	private bool lampsDirty;
+
+	private GameObject lampRoot;
+
+	private void ParseLamps(string sig)
+	{
+		string section = "";
+		foreach (string part in (sig ?? "").Split(new char[1] { '|' }))
+		{
+			if (part.StartsWith("LAMPS:"))
+			{
+				section = part.Substring(6);
+			}
+		}
+		if (section != lampSection)
+		{
+			lampSection = section;
+			lampsDirty = true;
+		}
+	}
+
+	// One material per colour, shared by all boats, so rebuilding lanterns does not pile up materials
+	private static readonly Dictionary<Color, Material> glowMaterials = new Dictionary<Color, Material>();
+
+	private static Material GlowMaterial(Color color)
+	{
+		if (glowMaterials.TryGetValue(color, out var material) && (Object)(object)material != (Object)null)
+		{
+			return material;
+		}
+		Shader unlit = Shader.Find("Sprites/Default");
+		if ((Object)(object)unlit == (Object)null)
+		{
+			return null;
+		}
+		material = new Material(unlit);
+		material.color = color;
+		glowMaterials[color] = material;
+		return material;
+	}
+
+	private void BuildLamps()
+	{
+		lampsDirty = false;
+		if ((Object)(object)lampRoot != (Object)null)
+		{
+			Object.Destroy((Object)(object)lampRoot);
+			lampRoot = null;
+		}
+		lamps.Clear();
+		lampRoot = new GameObject("Lanterns");
+		lampRoot.transform.SetParent(boatVisual.transform, false);
+		CultureInfo inv = CultureInfo.InvariantCulture;
+		foreach (string entry in lampSection.Split(new char[1] { ';' }))
+		{
+			string[] f = entry.Split(new char[1] { ',' });
+			if (f.Length < 6 || lamps.Count >= 6)
+			{
+				continue;
+			}
+			if (!float.TryParse(f[0], NumberStyles.Float, inv, out var x) || !float.TryParse(f[1], NumberStyles.Float, inv, out var y) || !float.TryParse(f[2], NumberStyles.Float, inv, out var z) || !float.TryParse(f[3], NumberStyles.Float, inv, out var range) || !float.TryParse(f[4], NumberStyles.Float, inv, out var intensity) || !ColorUtility.TryParseHtmlString("#" + f[5], out var color))
+			{
+				continue;
+			}
+			lamps.Add(new Lamp
+			{
+				Pos = new Vector3(x, y, z),
+				Range = Mathf.Clamp(range, 1f, 30f),
+				Intensity = Mathf.Clamp(intensity, 0f, 4f),
+				Color = color
+			});
+		}
+		foreach (Lamp lamp in lamps)
+		{
+			GameObject dot = GameObject.CreatePrimitive((PrimitiveType)0);
+			((Object)dot).name = "LanternGlow";
+			Object.Destroy((Object)(object)dot.GetComponent<Collider>());
+			dot.transform.SetParent(lampRoot.transform, false);
+			dot.transform.localPosition = lamp.Pos;
+			Renderer renderer = dot.GetComponent<Renderer>();
+			renderer.shadowCastingMode = ShadowCastingMode.Off;
+			renderer.receiveShadows = false;
+			Material glow = GlowMaterial(lamp.Color);
+			if ((Object)(object)glow != (Object)null)
+			{
+				renderer.sharedMaterial = glow;
+			}
+			lamp.Dot = dot.transform;
+		}
+	}
+
+	private void UpdateLamps(float distance)
+	{
+		if ((Object)(object)boatVisual == (Object)null || !boatVisual.activeInHierarchy)
+		{
+			return;
+		}
+		// lampRoot also disappears when the boat model is rebuilt
+		if (lampsDirty || (lampSection.Length > 0 && (Object)(object)lampRoot == (Object)null))
+		{
+			BuildLamps();
+		}
+		if ((Object)(object)lampRoot == (Object)null)
+		{
+			return;
+		}
+		if (lampRoot.activeSelf != LampsEnabled)
+		{
+			lampRoot.SetActive(LampsEnabled);
+		}
+		if (!LampsEnabled)
+		{
+			return;
+		}
+		if (lampFrame != Time.frameCount)
+		{
+			lampFrame = Time.frameCount;
+			lampLightsThisFrame = 0;
+		}
+		// The glow grows a little with distance so it stays visible as a point at night
+		float size = Mathf.Clamp(distance * 0.0025f, 0.12f, 1.2f);
+		int lightsHere = 0;
+		foreach (Lamp lamp in lamps)
+		{
+			if ((Object)(object)lamp.Dot != (Object)null)
+			{
+				lamp.Dot.localScale = Vector3.one * size;
+			}
+			bool wantLight = distance < LampLightRange && lightsHere < MaxLightsPerBoat && lampLightsThisFrame < MaxLightsTotal;
+			if (wantLight)
+			{
+				lightsHere++;
+				lampLightsThisFrame++;
+				if ((Object)(object)lamp.Light == (Object)null)
+				{
+					GameObject go = new GameObject("LanternLight");
+					go.transform.SetParent(lampRoot.transform, false);
+					go.transform.localPosition = lamp.Pos;
+					lamp.Light = go.AddComponent<Light>();
+					lamp.Light.type = LightType.Point;
+					lamp.Light.shadows = LightShadows.None;
+					lamp.Light.range = lamp.Range;
+					lamp.Light.intensity = lamp.Intensity;
+					lamp.Light.color = lamp.Color;
+				}
+			}
+			if ((Object)(object)lamp.Light != (Object)null && lamp.Light.enabled != wantLight)
+			{
+				lamp.Light.enabled = wantLight;
+			}
+		}
+	}
+
+	private class FlagSlot
+	{
+		public Cloth Cloth;
+
+		public float Multiplier;
+	}
+
+	private readonly List<FlagSlot> flags = new List<FlagSlot>();
+
+	// The wind flags are cloth. The plain visual copy is stiff, so copy the whole flag node instead
+	private void CloneFlags(Transform srcRoot, Transform dstRoot)
+	{
+		try
+		{
+			foreach (WindClothSimple src in ((Component)srcRoot).GetComponentsInChildren<WindClothSimple>(true))
+			{
+				Transform node = ((Component)src).transform;
+				if (!((Object)node).name.StartsWith("flag", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+				List<string> path = new List<string>();
+				Transform walk = node.parent;
+				while ((Object)(object)walk != (Object)null && (Object)(object)walk != (Object)(object)srcRoot)
+				{
+					path.Insert(0, ((Object)walk).name);
+					walk = walk.parent;
+				}
+				Transform dstParent = dstRoot;
+				foreach (string part in path)
+				{
+					dstParent = (((Object)(object)dstParent != (Object)null) ? dstParent.Find(part) : null);
+				}
+				if ((Object)(object)dstParent == (Object)null)
+				{
+					continue;
+				}
+				Transform stiff = dstParent.Find(((Object)node).name);
+				GameObject clone = Object.Instantiate<GameObject>(((Component)node).gameObject, dstParent, false);
+				clone.transform.localPosition = node.localPosition;
+				clone.transform.localRotation = node.localRotation;
+				clone.transform.localScale = node.localScale;
+				float multiplier = MPPlugin.F<float>(src, "staticMultiplier");
+				// The game script would read the wind for the source boat; this boat drives the cloth itself
+				foreach (WindClothSimple script in clone.GetComponentsInChildren<WindClothSimple>(true))
+				{
+					Object.DestroyImmediate((Object)(object)script);
+				}
+				Cloth cloth = clone.GetComponent<Cloth>();
+				if ((Object)(object)stiff != (Object)null)
+				{
+					clone.SetActive(((Component)stiff).gameObject.activeSelf);
+					((Component)stiff).gameObject.SetActive(false);
+				}
+				if ((Object)(object)cloth != (Object)null)
+				{
+					cloth.capsuleColliders = new CapsuleCollider[0];
+					cloth.sphereColliders = new ClothSphereColliderPair[0];
+					flags.Add(new FlagSlot
+					{
+						Cloth = cloth,
+						Multiplier = multiplier
+					});
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning((object)("Sailwind \"MMO\": ghost flag failed: " + ex.Message));
 		}
 	}
 
@@ -1543,7 +1855,7 @@ public class GhostBoat
 		PaintCategory(componentInChildren, srcBoat, dictionary, "masts", "initialMastMat", "paintedMastMat", sig.Paint[4], palette);
 	}
 
-	private static void PaintCategory(BoatCustomColors bcc, Transform srcBoat, Dictionary<string, Transform> byPath, string arrField, string initialField, string paintedField, int index, Color[] palette)
+	private void PaintCategory(BoatCustomColors bcc, Transform srcBoat, Dictionary<string, Transform> byPath, string arrField, string initialField, string paintedField, int index, Color[] palette)
 	{
 		MeshRenderer[] array = MPPlugin.F<MeshRenderer[]>(bcc, arrField);
 		if (array == null || array.Length == 0)
@@ -1564,6 +1876,7 @@ public class GhostBoat
 			}
 			val = new Material(val2);
 			val.color = palette[index];
+			paintMaterials.Add(val);
 		}
 		if ((Object)(object)val == (Object)null)
 		{
@@ -1804,6 +2117,7 @@ public class GhostBoat
 	public void Destroy()
 	{
 		AvatarDestroy();
+		ReleasePaint();
 		if ((Object)(object)root != (Object)null)
 		{
 			Object.Destroy((Object)(object)root);
@@ -1829,7 +2143,7 @@ public class GhostBoat
 		poseSwim = (flags & 2) != 0;
 	}
 
-	private static string StripAvatarSig(string sig)
+	internal static string StripAvatarSig(string sig)
 	{
 		if (string.IsNullOrEmpty(sig))
 		{
@@ -1839,7 +2153,7 @@ public class GhostBoat
 		string[] array = sig.Split(new char[1] { '|' });
 		foreach (string text in array)
 		{
-			if (!text.StartsWith("LOOK:") && !text.StartsWith("POSE:"))
+			if (!text.StartsWith("LOOK:") && !text.StartsWith("POSE:") && !text.StartsWith("LAMPS:"))
 			{
 				if (stringBuilder.Length > 0)
 				{
@@ -1849,6 +2163,20 @@ public class GhostBoat
 			}
 		}
 		return stringBuilder.ToString();
+	}
+
+	// The sections StripAvatarSig removes (lanterns, look, pose)
+	internal static string ExtraSig(string sig)
+	{
+		List<string> list = new List<string>();
+		foreach (string text in (sig ?? "").Split(new char[1] { '|' }))
+		{
+			if (text.StartsWith("LOOK:") || text.StartsWith("POSE:") || text.StartsWith("LAMPS:"))
+			{
+				list.Add(text);
+			}
+		}
+		return string.Join("|", list);
 	}
 
 	private static bool SameBytes(byte[] a, byte[] b)
