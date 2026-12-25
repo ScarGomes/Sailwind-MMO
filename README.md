@@ -4,7 +4,8 @@ Multiplayer mod for Sailwind (BepInEx). Sail and meet other players; the rest of
 **The mod is still in development and may be unstable or have bugs.**
 
 ## Compatibility with other mods
-Sailwind "MMO" is **not yet compatible with other mods**. Using them together may cause bugs, desync or crashes.
+Many mods should work alongside Sailwind "MMO", but most combinations are **not tested online yet** and some conflict.
+Press **F9** and open the `Mods` tab to see what is expected of each mod you have installed. Modders: see [`docs/MODDING.md`](docs/MODDING.md).
 Before reporting a bug, remove other mods and check that it still happens.
 
 ## For players
